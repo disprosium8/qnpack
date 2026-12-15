@@ -375,7 +375,10 @@ class EntanglementWorkerProtocol(NodeProtocol):
 
                 parent.occupied_comm_qubits.add(actual_emit)
                 parent.entanglement_timing.endpoint_ready(
-                    ent_label, parent.qpu_id, ns.sim_time()
+                    ent_label,
+                    parent.qpu_id,
+                    ns.sim_time(),
+                    qubit=self.node.qmemory.mem_positions[actual_emit]._qubit,
                 )
                 log.debug(
                     f"[{self.node.name}|Worker] Entanglement SUCCESS for "
@@ -1961,7 +1964,12 @@ class QPUProtocol(NodeProtocol):
                         self.bell_pair_buffer[buffer_key] = pair.to_buffer_entry()
                         self.occupied_comm_qubits.add(pair.comm_qubit_local)
                         self.entanglement_timing.endpoint_ready(
-                            ent_label, self.qpu_id, ns.sim_time()
+                            ent_label,
+                            self.qpu_id,
+                            ns.sim_time(),
+                            qubit=self.node.qmemory.mem_positions[
+                                pair.comm_qubit_local
+                            ]._qubit,
                         )
                         continue
 

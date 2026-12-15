@@ -513,7 +513,10 @@ class SwitchedEntanglementWorker(NodeProtocol):
 
                 parent.occupied_comm_qubits.add(actual_emit)
                 parent.entanglement_timing.endpoint_ready(
-                    ent_label, parent.qpu_id, ns.sim_time()
+                    ent_label,
+                    parent.qpu_id,
+                    ns.sim_time(),
+                    qubit=self.node.qmemory.mem_positions[actual_emit]._qubit,
                 )
                 log.debug(
                     f"[{self.node.name}|SwitchedWorker] Entanglement SUCCESS for "

@@ -365,12 +365,19 @@ class DQCSimulation(Simulation):
         if durations:
             row["entanglement_durations"] = durations.copy()
         row["entl_time_s"] = results_util.mean_entanglement_time_per_run(row)
+        fidelities = getattr(protocol, 'global_entanglement_fidelities', None)
+        if fidelities:
+            row["entanglement_fidelities"] = fidelities.copy()
+        row["epr_fidelity"] = results_util.mean_entanglement_fidelity_per_run(row)
 
         protocol.stop()
         self._halt_free_running_clocks(net, run_idx)
         protocol_snapshot = SimpleNamespace(
             global_entanglement_durations=dict(
                 getattr(protocol, 'global_entanglement_durations', {})
+            ),
+            global_entanglement_fidelities=dict(
+                getattr(protocol, 'global_entanglement_fidelities', {})
             ),
             subprotocols={
                 name: SimpleNamespace(
@@ -575,6 +582,10 @@ class DQCSimulation(Simulation):
                     zero_row["entanglement_count"] = 0
                     zero_row["mean_entl_time_s"] = 0.0
                     zero_row["avg_entanglement_time_s"] = 0.0
+                    zero_row["epr_rate_hz"] = 0.0
+                    zero_row["mean_epr_rate_hz"] = 0.0
+                    zero_row["epr_fidelity"] = 0.0
+                    zero_row["mean_epr_fidelity"] = 0.0
                     zero_row["bitstring"] = zero_bits
                     results.append(zero_row)
             log.info(f"=== Config: {noise_label} ===")
@@ -605,6 +616,9 @@ class DQCSimulation(Simulation):
                 "results": results,
                 "mean_entl_time_s": (
                     results_util.mean_entanglement_time_across_runs(results)
+                ),
+                "mean_epr_fidelity": (
+                    results_util.mean_entanglement_fidelity_across_runs(results)
                 ),
                 "top_5_bitstrings": top_5,
             })

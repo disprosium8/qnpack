@@ -52,6 +52,7 @@ class DQCProtocol(LocalProtocol):
         self.bsm_protocols = []
         self.entanglement_timing = EntanglementTimingTracker()
         self.global_entanglement_durations = self.entanglement_timing.durations_s
+        self.global_entanglement_fidelities = self.entanglement_timing.fidelities
         self.magic_distributors = {}
         self._add_subprotocols()
 

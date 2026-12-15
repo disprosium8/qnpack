@@ -9,10 +9,12 @@ timing; an "entry" is one noise configuration's worth of rows together with
 the parameters that produced them.
 """
 import logging
+import math
 import os
 from collections import Counter
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas
 
 log = logging.getLogger(__name__)
@@ -28,6 +30,21 @@ def mean_entanglement_time_across_runs(results):
     """Equal-weight mean of the per-run Bell-pair averages."""
     per_run = [
         mean_entanglement_time_per_run(row) for row in results
+    ]
+    measured = [value for value in per_run if value is not None]
+    return sum(measured) / len(measured) if measured else None
+
+
+def mean_entanglement_fidelity_per_run(row):
+    """Mean Bell-state fidelity ``<Phi+|rho|Phi+>`` over pairs in one run."""
+    fidelities = row.get('entanglement_fidelities') or {}
+    return sum(fidelities.values()) / len(fidelities) if fidelities else None
+
+
+def mean_entanglement_fidelity_across_runs(results):
+    """Equal-weight mean of the per-run Bell-pair fidelity averages."""
+    per_run = [
+        mean_entanglement_fidelity_per_run(row) for row in results
     ]
     measured = [value for value in per_run if value is not None]
     return sum(measured) / len(measured) if measured else None
@@ -89,9 +106,14 @@ def to_dataframe(final_data):
         col_names = entry["col_names"]
         noise_label = entry["noise_label"].replace("\n", " ")
 
+        mean_ent = entry.get("mean_entl_time_s")
+        mean_rate_hz = (1.0 / mean_ent) if (mean_ent is not None and mean_ent > 0) else None
+
         for r in entry["results"]:
             durations = r.get("entanglement_durations") or {}
             avg_ent = mean_entanglement_time_per_run(r)
+            run_rate_hz = (1.0 / avg_ent) if (avg_ent is not None and avg_ent > 0) else None
+            avg_fid = mean_entanglement_fidelity_per_run(r)
             row = {
                 "noise_label": noise_label,
                 "two_q_depolar_prob": entry["two_q_prob"],
@@ -112,8 +134,12 @@ def to_dataframe(final_data):
                 "sim_duration_s": r.get("sim_duration_s"),
                 "entanglement_count": len(durations),
                 "entl_time_s": avg_ent,
-                "mean_entl_time_s": entry.get("mean_entl_time_s"),
+                "mean_entl_time_s": mean_ent,
                 "avg_entanglement_time_s": avg_ent,
+                "epr_rate_hz": run_rate_hz,
+                "mean_epr_rate_hz": mean_rate_hz,
+                "epr_fidelity": avg_fid,
+                "mean_epr_fidelity": entry.get("mean_epr_fidelity"),
             }
             row.update({c: r.get(c) for c in col_names})
             rows.append(row)
@@ -147,28 +173,89 @@ def log_timing_stats(df):
 
 
 def log_entanglement_stats(final_data):
-    """Log each run's pair average and the mean across runs."""
+    """Log per-run and aggregate EPR timing, rate, and fidelity statistics."""
     log.info("\n" + "=" * 80)
     log.info("SUCCESSFUL ENTANGLEMENT STATISTICS")
     log.info("=" * 80)
 
     for entry in final_data:
         log.info(f"Noise configuration: {entry['noise_label']}")
+        run_means_s = []
+        run_fids = []
+        all_pair_durations_s = []
+        all_pair_fids = []
+
         for row in entry['results']:
-            mean = mean_entanglement_time_per_run(row)
-            if mean is None:
-                log.info(f"  Run {row['run']}: no Bell pairs generated")
+            durations = row.get('entanglement_durations') or {}
+            fidelities = row.get('entanglement_fidelities') or {}
+            mean_s = mean_entanglement_time_per_run(row)
+            fid = mean_entanglement_fidelity_per_run(row)
+
+            if mean_s is None:
+                log.info(f"  Run {row['run']:>3}: no Bell pairs generated")
             else:
-                count = len(row['entanglement_durations'])
-                log.info(
-                    f"  Run {row['run']}: {mean:.9g} s per pair "
-                    f"({count} Bell pairs)"
+                count = len(durations)
+                run_means_s.append(mean_s)
+                all_pair_durations_s.extend(durations.values())
+                rate_str = (
+                    f" ({(1.0 / mean_s) / 1e3:.2f} kHz)"
+                    if mean_s > 0 else ""
                 )
-        across_runs = mean_entanglement_time_across_runs(entry['results'])
-        if across_runs is not None:
+                fid_str = ""
+                if fid is not None:
+                    run_fids.append(fid)
+                    all_pair_fids.extend(fidelities.values())
+                    fid_str = f" | EPR fidelity = {fid:.6f}"
+                log.info(
+                    f"  Run {row['run']:>3}: {mean_s * 1e6:8.3f} us/pair"
+                    f"{rate_str}{fid_str} ({count} Bell pairs)"
+                )
+
+        across_runs_s = mean_entanglement_time_across_runs(entry['results'])
+        fid_across_runs = mean_entanglement_fidelity_across_runs(entry['results'])
+
+        if across_runs_s is not None:
+            log.info("  " + "-" * 76)
             log.info(
-                f"  Mean per-pair time across runs: {across_runs:.9g} s"
+                f"  Summary across {len(run_means_s)} run(s) "
+                f"({len(all_pair_durations_s)} total Bell pairs):"
             )
+            time_sem_us = (
+                float(np.std(all_pair_durations_s) / math.sqrt(len(all_pair_durations_s))) * 1e6
+                if len(all_pair_durations_s) > 1 else 0.0
+            )
+            log.info(
+                f"    Mean entl time : {across_runs_s * 1e6:.3f} +/- {time_sem_us:.3f} us "
+                f"({across_runs_s:.6g} s)"
+            )
+            if across_runs_s > 0:
+                rate_hz = 1.0 / across_runs_s
+                log.info(
+                    f"    Mean EPR rate  : {rate_hz / 1e3:.2f} kHz "
+                    f"({rate_hz:,.1f} pairs/s)"
+                )
+            if fid_across_runs is not None and all_pair_fids:
+                pair_arr = np.asarray(all_pair_fids, dtype=float)
+                run_arr = np.asarray(run_fids, dtype=float)
+                pair_sem = (
+                    float(np.std(pair_arr) / math.sqrt(len(pair_arr)))
+                    if len(pair_arr) > 1 else 0.0
+                )
+                high_fid_cnt = int(np.sum(pair_arr >= 0.99))
+                high_fid_pct = 100.0 * high_fid_cnt / len(pair_arr)
+                log.info(
+                    f"    Mean EPR fid   : {fid_across_runs:.6f} +/- {pair_sem:.6f} "
+                    f"(<Phi+|rho|Phi+>)"
+                )
+                log.info(
+                    f"    Run EPR fid    : std={float(np.std(run_arr)):.6f}, "
+                    f"min={float(np.min(run_arr)):.6f}, "
+                    f"max={float(np.max(run_arr)):.6f}"
+                )
+                log.info(
+                    f"    Pair fid >=0.99: {high_fid_cnt}/{len(pair_arr)} "
+                    f"({high_fid_pct:.2f}%)"
+                )
     log.info("=" * 80 + "\n")
 
 

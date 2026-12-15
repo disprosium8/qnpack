@@ -8,6 +8,8 @@ import pytest
 from qnpack.dqc.protocols.entanglement_timing import EntanglementTimingTracker
 from qnpack.dqc.protocols.switch import SwitchedEntanglementWorker
 from qnpack.dqc.results import (
+    mean_entanglement_fidelity_across_runs,
+    mean_entanglement_fidelity_per_run,
     mean_entanglement_time_across_runs,
     mean_entanglement_time_per_run,
     to_dataframe,
@@ -35,16 +37,28 @@ def test_pair_finishes_when_both_endpoints_are_ready():
 
 def test_across_runs_uses_per_run_means():
     rows = [
-        {'run': 0, 'entanglement_durations': {'a': 1, 'b': 3}},
-        {'run': 1, 'entanglement_durations': {'c': 10}},
+        {
+            'run': 0,
+            'entanglement_durations': {'a': 1, 'b': 3},
+            'entanglement_fidelities': {'a': 1.0, 'b': 0.8},
+        },
+        {
+            'run': 1,
+            'entanglement_durations': {'c': 10},
+            'entanglement_fidelities': {'c': 0.7},
+        },
     ]
     assert mean_entanglement_time_per_run(rows[0]) == pytest.approx(2)
     assert mean_entanglement_time_per_run(rows[1]) == pytest.approx(10)
     assert mean_entanglement_time_across_runs(rows) == pytest.approx(6)
+    assert mean_entanglement_fidelity_per_run(rows[0]) == pytest.approx(0.9)
+    assert mean_entanglement_fidelity_per_run(rows[1]) == pytest.approx(0.7)
+    assert mean_entanglement_fidelity_across_runs(rows) == pytest.approx(0.8)
 
     entry = {
         'noise_label': 'test', 'col_names': [], 'results': rows,
         'mean_entl_time_s': mean_entanglement_time_across_runs(rows),
+        'mean_epr_fidelity': mean_entanglement_fidelity_across_runs(rows),
         'two_q_prob': 0, 'one_q_prob': 0, 'emission_fidelity': 1,
         'collection_efficiency': 1, 'T1': 1, 'T2': 1,
         'one_q_gate_duration': 0, 'two_q_gate_duration': 0,
@@ -53,6 +67,10 @@ def test_across_runs_uses_per_run_means():
     df = to_dataframe([entry])
     assert df['entl_time_s'].tolist() == pytest.approx([2, 10])
     assert df['mean_entl_time_s'].tolist() == pytest.approx([6, 6])
+    assert df['epr_rate_hz'].tolist() == pytest.approx([0.5, 0.1])
+    assert df['mean_epr_rate_hz'].tolist() == pytest.approx([1.0 / 6.0, 1.0 / 6.0])
+    assert df['epr_fidelity'].tolist() == pytest.approx([0.9, 0.7])
+    assert df['mean_epr_fidelity'].tolist() == pytest.approx([0.8, 0.8])
 
 
 def test_bsm_duration_includes_forced_retry(monkeypatch, tmp_path):
@@ -85,8 +103,14 @@ def test_bsm_duration_includes_forced_retry(monkeypatch, tmp_path):
 
     result = sim.start(num_runs=1)[0]
     durations = result['results'][0]['entanglement_durations']
+    fidelities = result['results'][0]['entanglement_fidelities']
     assert failed_once == {1, 2}
     assert len(durations) == 2
+    assert len(fidelities) == 2
+    assert all(0.0 <= f <= 1.0 for f in fidelities.values())
+    assert result['mean_epr_fidelity'] == pytest.approx(
+        sum(fidelities.values()) / len(fidelities)
+    )
     assert max(durations.values()) >= sim.cfg.bsm.detection_window / ns.SECOND
 
 

@@ -311,6 +311,7 @@ class ControllerProtocol(NodeProtocol):
         self.magic_distributors = {}
         self._magic_pending = None
         self._magic_label = None
+        self._magic_positions = None
         self.entanglement_timing = None
         self.add_signal('MAGIC_DELIVERED')
         self.end_qpus = {}
@@ -636,8 +637,14 @@ class ControllerProtocol(NodeProtocol):
             raise RuntimeError('Unexpected magic state delivery')
         self._magic_pending -= 1
         if self._magic_pending == 0:
+            magic_qubits = None
+            if self._magic_positions:
+                magic_qubits = [
+                    self.qpu_nodes[qpu_id - 1].qmemory.mem_positions[pos]._qubit
+                    for qpu_id, pos in sorted(self._magic_positions.items())
+                ]
             self.entanglement_timing.magic_ready(
-                self._magic_label, ns.sim_time()
+                self._magic_label, ns.sim_time(), qubits=magic_qubits
             )
             self.send_signal('MAGIC_DELIVERED')
 
@@ -1933,10 +1940,12 @@ class ControllerProtocol(NodeProtocol):
                             )
                         self._magic_pending = len(node_positions)
                         self._magic_label = label
+                        self._magic_positions = dict(positions)
                         distributor.add_delivery(memory_positions=node_positions)
                         yield self.await_signal(self, 'MAGIC_DELIVERED')
                         self._magic_pending = None
                         self._magic_label = None
+                        self._magic_positions = None
 
                     # Take the BSM before ticking the QPUs into emission.
                     # Waiting out a refill round's short detector window is
