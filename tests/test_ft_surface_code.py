@@ -23,7 +23,10 @@ class RejectBackend:
             raise AssertionError(fullname)
 sys.meta_path.insert(0, RejectBackend())
 from qnpack.ft.codes.surface_code import AncillaCorridorLayout, CorridorCNOT
+from qnpack.ft.codes.surface_code.templates import corridor_round
+from qnpack.ft.execution import QpuExecutionService
 assert CorridorCNOT(AncillaCorridorLayout(3)).layout.total_qubits == 57
+assert corridor_round(AncillaCorridorLayout(3), "xx_merge").output_keys
 """, str(root)], check=True, cwd=tmp_path)
 
 

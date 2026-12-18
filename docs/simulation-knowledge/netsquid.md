@@ -20,6 +20,18 @@ For a repeater change start with one small topology, a lossless limit and one en
 
 NetSquid simulation time is in ns here. Reset at independent trial boundaries. A helper that changes formalism, runs the event loop or resets simulation state affects other users of that process. Check the effective formalism after network construction, especially in calibration wrappers.
 
+## Local FT execution
+
+P1.3 implements a local Clifford subset of I05, I07 and I18. The [templates](../../qnpack/ft/codes/surface_code/templates.py) contain immutable instructions and output keys. Each template is one parallel batch. Layer boundaries group disjoint gates, and the next gate starts as soon as its own operands are available. A feedback decision or synchronization barrier requires another submission.
+
+- The runner selects STAB and seeds the simulation before opening a [native session](../../qnpack/ft/execution/netsquid_stab.py). The runner alone drives the simulation clock. The adapter creates a timed processor for each supplied QPU and a fresh native program per dispatch. NetSquid owns the live state and noise. A masked profile retains instruction durations.
+- Create one [execution service](../../qnpack/ft/execution/service.py) per shot with the caller's live lease check and simulation clock. Supply a binding tuple indexed by template position. Every entry carries a physical QPU, position, lease and epoch. Initialize before use under each new lease. A reset starts a new physical lifetime. Optional directed CNOT edges constrain local coupling.
+- Queue submissions per processor. Other QPUs can run concurrently. A repeated program ID with identical content returns its existing future. Records are ordered by template key and namespaced by run, session and program. Physical readout times come from the per-operand schedule. The service publishes a complete batch at the processor callback. Never wait on a pending future from the simulator thread.
+- Canceling a queued request leaves active batches intact. Canceling active work fences the shot and drains it at batch boundaries. Close the service in cleanup, driving any remaining events from the runner. The service checks epochs again on completion. Backend failures invalidate the shot.
+- The local adapter has no factory or remote state handoff. Node templates that consume Bell halves are available for schedule comparison only. The current service takes explicit QPU inventories and a caller-owned lease predicate. Automatic allocation, the logical runtime and external worker protocols remain separate milestones.
+
+Use the [recording double](../../tests/test_ft_service.py) for malformed receipts and lifecycle tests, [native session tests](../../tests/test_ft_stab_session.py) for queued and overlapping submissions and [processor tests](../../tests/test_ft_native.py) for physical channels and timing. The sibling's `tests/test_ft_native_parity.py` under `express/fault-tolerant` exercises a full timed distance-three corridor trial through the existing decoder.
+
 ## Focused checks
 
 From the repository root with the interpreter set in [AGENTS.md](../../AGENTS.md), use `"$PY" -m pytest -q tests/test_entanglement_timing.py` for retries, units and result aggregation. For lifecycle changes add `tests/test_clock_teardown.py`. For shared Bell-state corrections use `tests/test_magic_entanglement.py::test_current_ket_bsm_success_state_matches_magic`. See [DQC checks](dqc.md) for standalone scenarios.
