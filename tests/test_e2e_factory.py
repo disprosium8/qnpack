@@ -21,6 +21,7 @@ import netsquid as ns
 def run_simulation(factory_enabled, num_runs=3, label=""):
     """Run a DQC simulation and return results with timing."""
     from qnpack.dqc.sim import DQCSimulation
+    from tests.grover_support import checked_grover_result
 
     ns.sim_reset()
     sim = DQCSimulation()
@@ -35,6 +36,7 @@ def run_simulation(factory_enabled, num_runs=3, label=""):
 
     # Circuit config
     sim.cfg.sim.iterations = 1
+    sim.cfg.circuit.mode = "tket"
     sim.cfg.circuit.dist_commands_file = "commands/grover_4_2qpu.txt"
     sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [21, 20]}"
 
@@ -45,25 +47,30 @@ def run_simulation(factory_enabled, num_runs=3, label=""):
     wall_time = wall_end - wall_start
 
     # Extract key metrics
-    counts = results[0]["counts"] if results else {}
-    sim_durations = [r["sim_duration_s"] for r in results[0]["results"]] if results else []
+    result = checked_grover_result(results, num_runs, "tket")
+    counts = result["counts"]
+    rows = result["results"]
+    sim_durations = [r["sim_duration_s"] for r in rows]
     avg_sim_duration = sum(sim_durations) / len(sim_durations) if sim_durations else 0
 
     # Extract entanglement durations
     ent_durations_all = []
-    for r in results[0].get("results", []):
+    for r in rows:
         ent_durations_all.extend(r.get("entanglement_durations", {}).values())
     avg_ent_duration = (
         sum(ent_durations_all) / len(ent_durations_all)
         if ent_durations_all else 0
     )
 
-    # Collect factory stats if available
+    # The final shot's serializable snapshot identifies endpoints by name.
     factory_stats = {}
-    if factory_enabled and hasattr(sim, '_last_protocol'):
-        for name, proto in getattr(sim._last_protocol, 'subprotocols', {}).items():
-            if hasattr(proto, 'epr_factory') and proto.epr_factory is not None:
-                factory_stats[proto.qpu_id] = proto.epr_factory.stats
+    if factory_enabled:
+        for name, proto in sim._last_protocol.subprotocols.items():
+            factory_stats[name] = proto.epr_factory.stats
+        active = {name for name, stats in factory_stats.items()
+                  if stats["pairs_generated"] > 0 and stats["pairs_consumed"] > 0}
+        if active != {"QPUProtocol_1", "QPUProtocol_2"}:
+            raise AssertionError(f"Unexpected active factory endpoints: {factory_stats}")
 
     return {
         "label": label,
@@ -94,9 +101,9 @@ def print_results(res):
     if res['sim_durations']:
         print(f"  Per-run sim times : {[f'{d*1e6:.0f}µs' for d in res['sim_durations']]}")
     if res['factory_stats']:
-        print(f"  Factory stats     :")
-        for qpu_id, stats in res['factory_stats'].items():
-            print(f"    QPU_{qpu_id}: {stats}")
+        print("  Factory stats (final shot)")
+        for name, stats in res['factory_stats'].items():
+            print(f"    {name}: {stats}")
     print(f"{'=' * 60}")
 
 

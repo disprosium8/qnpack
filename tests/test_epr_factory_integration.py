@@ -1,20 +1,20 @@
 #!/usr/bin/env python3
 """Integration test: EPR Factory vs On-Demand entanglement generation.
 
-Runs the same circuit (grover 4q 2qpu) with and without the EPR factory,
-comparing execution time and correctness.
+Exercise two-QPU Grover on pytket and Cisco with and without the EPR factory.
+Check completion, output ordering and final-shot factory usage.
 
 Usage:
     /Users/ezra/.virtualenvs/qn-sim/bin/python3 tests/test_epr_factory_integration.py
 
-Note: The full simulation requires NetSquid to be installed and configured.
-If the full simulation cannot run, a fallback import-only test is performed.
 """
 import sys
 import os
 import time
 
-sys.path.insert(0, ".")
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from tests.grover_support import checked_grover_result
 
 # ---------------------------------------------------------------------------
 # Test infrastructure
@@ -161,10 +161,10 @@ def test_config_override():
 
 
 # ===========================================================================
-# Phase 3: Full simulation (stretch goal)
+# Phase 3: Full simulation
 # ===========================================================================
 
-def _run_simulation(factory_enabled, num_runs=3):
+def _run_simulation(factory_enabled, *, mode, num_runs=3):
     """Run a DQC simulation with or without EPR factory.
 
     Returns
@@ -184,8 +184,12 @@ def _run_simulation(factory_enabled, num_runs=3):
         sim.cfg.epr_factory.comm_qubits_reserved = 4
         sim.cfg.epr_factory.min_fidelity = 0.9
     sim.cfg.sim.iterations = num_runs
-    sim.cfg.circuit.dist_commands_file = "commands/grover_4_2qpu.txt"
-    sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [21, 20]}"
+    sim.cfg.circuit.mode = mode
+    if mode == "tket":
+        sim.cfg.circuit.dist_commands_file = "commands/grover_4_2qpu.txt"
+        sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [21, 20]}"
+    else:
+        sim.cfg.circuit.qasm_file = "qasm/grover4_2comp_2comm.qasm"
     # Ensure T1/T2 are floats (YAML may parse 1e15 as string)
     sim.cfg.memory.T1 = float(sim.cfg.memory.T1)
     sim.cfg.memory.T2 = float(sim.cfg.memory.T2)
@@ -194,6 +198,14 @@ def _run_simulation(factory_enabled, num_runs=3):
     results = sim.start(num_runs=num_runs)
     t1 = time.perf_counter()
 
+    checked_grover_result(results, num_runs, mode)
+    if factory_enabled:
+        # Only the last completed shot's serialized snapshot is available.
+        stats = sim._last_protocol.subprotocols
+        for name in ("QPUProtocol_1", "QPUProtocol_2"):
+            endpoint = stats[name].epr_factory.stats
+            assert_true(endpoint["pairs_generated"] > 0 and endpoint["pairs_consumed"] > 0,
+                        f"{name} did not use its pool")
     return results, t1 - t0
 
 
@@ -202,7 +214,7 @@ def test_full_simulation_baseline():
     original_dir = os.getcwd()
     try:
         os.chdir(os.path.join(os.path.dirname(__file__), "..", "qnpack", "dqc"))
-        results, wall_time = _run_simulation(factory_enabled=False, num_runs=2)
+        results, wall_time = _run_simulation(factory_enabled=False, mode="tket", num_runs=2)
         assert_true(isinstance(results, list), f"Results should be list: {type(results)}")
         assert_true(len(results) > 0, "Should have at least one result entry")
         print(f"    Baseline: {len(results)} result entries, wall_time={wall_time:.3f}s")
@@ -215,7 +227,7 @@ def test_full_simulation_factory():
     original_dir = os.getcwd()
     try:
         os.chdir(os.path.join(os.path.dirname(__file__), "..", "qnpack", "dqc"))
-        results, wall_time = _run_simulation(factory_enabled=True, num_runs=2)
+        results, wall_time = _run_simulation(factory_enabled=True, mode="tket", num_runs=2)
         assert_true(isinstance(results, list), f"Results should be list: {type(results)}")
         assert_true(len(results) > 0, "Should have at least one result entry")
         print(f"    Factory:  {len(results)} result entries, wall_time={wall_time:.3f}s")
@@ -232,12 +244,12 @@ def test_comparison():
 
         print(f"\n    Running baseline (on-demand, {n_runs} runs)...")
         baseline_results, baseline_time = _run_simulation(
-            factory_enabled=False, num_runs=n_runs
+            factory_enabled=False, mode="cisco", num_runs=n_runs
         )
 
         print(f"    Running factory ({n_runs} runs)...")
         factory_results, factory_time = _run_simulation(
-            factory_enabled=True, num_runs=n_runs
+            factory_enabled=True, mode="cisco", num_runs=n_runs
         )
 
         print(f"\n    === Comparison ===")
@@ -284,7 +296,7 @@ if __name__ == "__main__":
     for name, func in config_tests:
         _run_test(name, func)
 
-    # Phase 3: Full simulation (may fail if NetSquid has state issues)
+    # Phase 3: Full simulation
     print("\n--- Phase 3: Full Simulation (stretch goal) ---")
     sim_tests = [
         ("Full simulation: baseline", test_full_simulation_baseline),
@@ -302,12 +314,4 @@ if __name__ == "__main__":
         print(f"All {_passed}/{total} tests passed!")
     else:
         print(f"Results: {_passed} passed, {_failed} failed (out of {total})")
-        # Don't exit(1) for integration tests — Phase 3 failures are expected
-        # in some environments
-        if _failed > len(sim_tests):
-            # If non-simulation tests failed, that's a real error
-            print("ERROR: Core tests (Phase 1/2) failed!")
-            sys.exit(1)
-        else:
-            print("NOTE: Phase 3 (full simulation) failures may be expected")
-            print("      if NetSquid simulation state is not clean.")
+        sys.exit(1)

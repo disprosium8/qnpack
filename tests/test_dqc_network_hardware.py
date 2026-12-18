@@ -1,7 +1,9 @@
-"""V41 and V48. Construct and replay local STAB hardware on the DQC network."""
+"""V40, V41 and V48. Construct and replay legacy and local STAB hardware."""
 
 import json
+from copy import deepcopy
 from pathlib import Path
+from unittest.mock import patch
 
 import netsquid as ns
 from netsquid.components.instructions import INSTR_CNOT, INSTR_H, INSTR_INIT, INSTR_MEASURE
@@ -380,3 +382,54 @@ def test_legacy_point_keeps_live_calibration_overrides():
         assert (emit.quantum_noise_model.fidelity, emit.quantum_noise_model.collection_efficiency) == (.9, .5)
         cnot, = node.qmemory.get_physical_instructions(instruction=INSTR_CNOT)
         assert cnot.duration == 0 and not cnot.parallel
+
+
+@pytest.mark.parametrize("overrides", [
+    {"one_q_depolar_prob": "1e-5", "two_q_depolar_prob": "2e-4",
+     "one_q_gate_duration": "1.1e3", "two_q_gate_duration": "2.2e3",
+     "T1": "7.2e4", "T2": "4.8e4"},
+    {"emission_fidelity": "0.93", "collection_efficiency": "0.82"},
+    {"one_q_depolar_prob": "0", "two_q_depolar_prob": "0", "collection_efficiency": "0",
+     "one_q_gate_duration": "0", "two_q_gate_duration": "0", "T1": "0", "T2": "0"},
+], ids=["gates-memory", "emission", "zeros"])
+def test_legacy_point_builds_from_normalized_physics_without_mutation(overrides):
+    topology = _topology(False)
+    cfg = _config()
+    source = deepcopy(cfg._munch)
+    point = resolve_hardware(cfg, topology, overrides=overrides)
+    numeric = resolve_hardware(cfg, topology, overrides={k: float(v) for k, v in overrides.items()})
+    assert point.manifest() == numeric.manifest()
+    snapshot = deepcopy(point.parameters)
+    _, nodes, *_ = build_network(point, topology)
+    for qid, node in enumerate(nodes, 1):
+        profile = point.inventory.profile(qid)
+        memory = node.qmemory.mem_positions[0].models["noise_model"]
+        assert (memory.properties["T1"], memory.properties["T2"]) == (profile.t1_ns, profile.t2_ns)
+        for gate, duration, rate in (
+            (INSTR_H, profile.single_qubit_ns, profile.one_q_error),
+            (INSTR_CNOT, profile.cnot_ns, profile.two_q_error),
+        ):
+            instruction, = node.qmemory.get_physical_instructions(instruction=gate)
+            assert instruction.duration == duration
+            if rate:
+                assert instruction.quantum_noise_model.properties["depolar_rate"] == rate
+            else:
+                assert instruction.quantum_noise_model is None
+        emit, = node.qmemory.get_physical_instructions(instruction=DQC_EMIT)
+        model = emit.quantum_noise_model
+        assert (model.fidelity, model.collection_efficiency) == (
+            profile.emission_fidelity, profile.collection_efficiency)
+        # Exercise both arithmetic operations that used to fail on raw strings.
+        with patch("qnpack.dqc.models.node_builder.random") as rng:
+            rng.random.return_value = 0.5
+            model.error_operation(ns.qubits.create_qubits(1))
+    assert cfg._munch == source
+    assert point.parameters == snapshot
+
+
+@pytest.mark.parametrize("builder,extra", [(build_network, ()), (create_qpu_nodes, (0,))])
+def test_direct_legacy_builders_reject_obsolete_profile_file(builder, extra):
+    cfg = _config()
+    cfg._munch.logical = {"hardware_profile_file": "obsolete.yml"}
+    with pytest.raises(ValueError, match=r"logical\.hardware_profile_file.*hardware\.profiles"):
+        builder(cfg, _topology(False), *extra)

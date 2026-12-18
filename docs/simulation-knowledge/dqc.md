@@ -36,6 +36,12 @@ for node in point.inventory.nodes:
   only for compatible parallel STAB profiles with a joint Pauli CNOT channel.
   The unpadded d=3 round takes 296,800 ns on legacy DQC and 85,900 ns on the
   native reference, excluding initialization.
+- For a resolved legacy `HardwarePoint`, the [builder](../../qnpack/dqc/network/topology.py)
+  applies the profile's numeric values to a copy. This keeps the processor
+  and emission model consistent with the manifest when YAML or a sweep
+  supplies numeric strings. The original inputs remain available for replay.
+  The direct builders also reject the obsolete `logical.hardware_profile_file`
+  setting. See the [V40 tests](../../tests/test_dqc_network_hardware.py).
 
 Run [catalog](../../tests/test_hardware_catalog.py) and
 [topology](../../tests/test_hardware_inventory.py) checks with the
@@ -219,17 +225,20 @@ Launch the relevant standalone scripts as separate processes with `"$PY" tests/<
 | Do baseline and pooled runs complete? | `test_e2e_factory.py` |
 | Are output distributions consistent for tket and Cisco? | `test_pool_tvd.py`, `test_cisco_factory.py` |
 
-The slot test runs the tket shot in-process so both the fault injection and the log handler reach the protocol. The distribution scripts exercise spawned workers.
+P1.5.5 strengthens the physical regression checks in V24.
 
-The P1.5.4 review identified three limits on the standalone checks.
+- Set `circuit.mode` and the matching source together. The [Grover checks](../../tests/grover_support.py)
+  verify output columns, recompute the histogram and reject discarded shots.
+  The [clock tests](../../tests/test_clock_teardown.py) exercise Cisco and
+  pytket with the factory enabled and disabled.
+- Run the slot and [capacity probes](../../tests/test_comm_qubit_constraints.py)
+  in the controller's process so the injected fault, layout capture and log
+  handler see the actual circuit. With only two communication positions per
+  QPU, the three-QPU fixture uses both slots on QPU 1. Neither link can
+  reserve a pool. The circuit runs on demand.
+- The distribution tests exercise spawned workers. In the [factory checks](../../tests/test_epr_factory_integration.py),
+  read `_last_protocol.subprotocols[name].epr_factory.stats` by endpoint
+  name. These are final-shot counters. Summing across endpoints can count
+  both halves of one pair.
 
-- Verify the logged frontend and source. Setting `dist_commands_file` alone
-  leaves the default Cisco mode active in `test_prefill_smoke.py`,
-  `test_comm_qubit_constraints.py` and `test_e2e_factory.py`.
-- The communication-capacity script installs a parent-process log handler
-  and layout probe. Spawned workers cannot populate them. An empty capture
-  gives no evidence of which slots the controller allocated.
-- The end-to-end script reads `proto.qpu_id`. The final protocol snapshot
-  exposes factory statistics by subprotocol name and omits that attribute.
-
-For the last row compare total variation distance against independent baseline runs. Keep the budget and sample sizes visible. A modal bitstring can fluctuate on a flat distribution. `_run_one` draws fresh randomness and hashes NetSquid RNG state. The hash cannot replay a shot. `_parallel_settings` rejects `sim.starting_seed`. Report discarded hangs separately from successes because `_execute_jobs` may omit them from returned rows.
+Compare total variation distance against independent baseline runs. Keep the budget and sample sizes visible. A modal bitstring can fluctuate on a flat distribution. `_run_one` draws fresh randomness and hashes NetSquid RNG state. The hash cannot replay a shot. `_parallel_settings` rejects `sim.starting_seed`. Report discarded hangs separately from successes because `_execute_jobs` may omit them from returned rows.

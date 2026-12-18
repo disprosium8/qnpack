@@ -35,11 +35,13 @@ WATCHDOG_SECONDS = 45
 CASES = [
     {
         "name": "grover 4q / 2 QPUs",
+        "qpus": 2,
         "circuit": "commands/grover_4_2qpu.txt",
         "measure_qubits": "{1: [21, 20], 2: [21, 20]}",
     },
     {
         "name": "grover 4q / 3 QPUs",
+        "qpus": 3,
         "circuit": "commands/grover_4_3qpu.txt",
         "measure_qubits": "{1: [21, 20], 2: [20], 3: [20]}",
     },
@@ -141,6 +143,7 @@ def check_factory_ports():
 def run_sim(case, factory_enabled, runs=RUNS):
     """Run a circuit with the factory either enabled or disabled."""
     from qnpack.dqc.sim import DQCSimulation
+    from tests.grover_support import checked_grover_result
 
     ns.sim_reset()
     sim = DQCSimulation()
@@ -152,6 +155,7 @@ def run_sim(case, factory_enabled, runs=RUNS):
     sim.cfg.epr_factory.min_fidelity = 0.9
 
     sim.cfg.sim.iterations = 1
+    sim.cfg.circuit.mode = "tket"
     sim.cfg.circuit.dist_commands_file = case["circuit"]
     sim.cfg.circuit.measure_qubits = case["measure_qubits"]
 
@@ -171,7 +175,7 @@ def run_sim(case, factory_enabled, runs=RUNS):
             consumed += s["pairs_consumed"]
             failures += s["generation_failures"]
 
-    counts = results[0]["counts"] if results else {}
+    counts = checked_grover_result(results, runs, "tket", case["qpus"])["counts"]
     return {
         "counts": counts,
         "elapsed": elapsed,
@@ -208,6 +212,7 @@ def main():
               f"({baseline['elapsed']:.1f}s)")
         print(f"  factory counts      : {dict(factory['counts'])} "
               f"({factory['elapsed']:.1f}s)")
+        print("  Factory endpoint totals (final shot)")
         print(f"  pairs generated     : {factory['generated']}")
         print(f"  pairs consumed      : {factory['consumed']}")
         print(f"  generation failures : {factory['failures']}")

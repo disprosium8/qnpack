@@ -12,6 +12,7 @@ hardcoded defaults.
 import json
 import logging
 import os
+from collections.abc import Mapping
 
 import netsquid as ns
 from munch import munchify
@@ -58,6 +59,24 @@ def load_topology(topology_file, base_dir=None):
     return data
 
 
+def _legacy_config(point: HardwarePoint):
+    """Apply the shared legacy profile to a copy, keeping raw sweep values for replay."""
+    cfg = munchify(point.parameters)
+    profile = point.inventory.profile(1)
+    cfg.memory.update(T1=profile.t1_ns, T2=profile.t2_ns)
+    cfg.qpu.update(
+        one_q_depolar_prob=profile.one_q_error,
+        two_q_depolar_prob=profile.two_q_error,
+        emission_fidelity=profile.emission_fidelity,
+        collection_efficiency=profile.collection_efficiency,
+    )
+    cfg.gate_durations.update(
+        one_q_gate_duration=profile.single_qubit_ns,
+        two_q_gate_duration=profile.cnot_ns,
+    )
+    return cfg
+
+
 def _construction_inputs(cfg, topology_data, processor_factory):
     """Select the legacy path or validate every local STAB profile before construction."""
     if isinstance(cfg, HardwarePoint):
@@ -67,8 +86,11 @@ def _construction_inputs(cfg, topology_data, processor_factory):
         if HardwareInventory.from_topology(point.catalog, topology_data) != point.inventory:
             raise ValueError("Resolved QPU inventory differs from topology positions or roles")
         if point.catalog.legacy and processor_factory is None:
-            return munchify(point.parameters), None
+            return _legacy_config(point), None
     elif processor_factory is None and not hasattr(cfg, "hardware"):
+        logical = getattr(cfg, "logical", None)
+        if isinstance(logical, Mapping) and "hardware_profile_file" in logical:
+            raise ValueError("Replace logical.hardware_profile_file with hardware.profiles in parameters.yml")
         return cfg, None
     else:
         point = resolve_hardware(cfg, topology_data)

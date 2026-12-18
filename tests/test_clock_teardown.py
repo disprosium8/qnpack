@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import netsquid as ns  # noqa: E402
 from netsquid.components.clock import Clock  # noqa: E402
+from tests.grover_support import checked_grover_result
 
 DQC_DIR = os.path.join(os.path.dirname(__file__), "..", "qnpack", "dqc")
 
@@ -54,22 +55,30 @@ def _running_clocks(net):
     ]
 
 
-def _build(sim, factory_enabled, num_runs=1):
-    from qnpack.dqc import config as cfg_util
-    from qnpack.dqc.frontends import load_frontend
-    from qnpack.dqc.protocols import DQCProtocol
-
+def _configure(sim, factory_enabled, mode):
+    sim.cfg.entanglement.method = "bsm"
     sim.cfg.epr_factory.enabled = factory_enabled
     if factory_enabled:
         sim.cfg.epr_factory.pool_size_per_pair = 3
         sim.cfg.epr_factory.comm_qubits_reserved = 4
         sim.cfg.epr_factory.min_fidelity = 0.9
-    sim.cfg.sim.iterations = num_runs
-    sim.cfg.circuit.dist_commands_file = "commands/grover_4_2qpu.txt"
-    sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [21, 20]}"
+    sim.cfg.circuit.mode = mode
+    if mode == "tket":
+        sim.cfg.circuit.dist_commands_file = "commands/grover_4_2qpu.txt"
+        sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [21, 20]}"
+    else:
+        sim.cfg.circuit.qasm_file = "qasm/grover4_2comp_2comm.qasm"
     sim.cfg.memory.T1 = float(sim.cfg.memory.T1)
     sim.cfg.memory.T2 = float(sim.cfg.memory.T2)
 
+
+def _build(sim, factory_enabled, mode="tket"):
+    from qnpack.dqc import config as cfg_util
+    from qnpack.dqc.frontends import load_frontend
+    from qnpack.dqc.protocols import DQCProtocol
+
+    _configure(sim, factory_enabled, mode)
+    sim.cfg.sim.iterations = 1
     frontend, _ = load_frontend(sim.cfg.circuit, base_dir=None)
     topology_data = sim.load_topology()
     net, qpu_nodes, bsm_nodes, ctrl, qpu_info, bsm_info = \
@@ -99,7 +108,6 @@ def test_bsm_stop_halts_clock_mid_round(in_dqc_dir):
 
     ns.sim_reset()
     sim = DQCSimulation()
-    sim.cfg.entanglement.method = "bsm"
     net, protocol = _build(sim, factory_enabled=False)
 
     bsm_protos = [p for p in protocol.subprotocols.values()
@@ -127,7 +135,6 @@ def test_controller_stop_halts_clock(in_dqc_dir):
 
     ns.sim_reset()
     sim = DQCSimulation()
-    sim.cfg.entanglement.method = "bsm"
     net, protocol = _build(sim, factory_enabled=False)
 
     ctrl = protocol.subprotocols["ControllerProtocol"]
@@ -145,15 +152,15 @@ def test_controller_stop_halts_clock(in_dqc_dir):
     )
 
 
+@pytest.mark.parametrize("mode", ["cisco", "tket"])
 @pytest.mark.parametrize("factory_enabled", [False, True])
-def test_no_clock_survives_a_run(in_dqc_dir, factory_enabled):
+def test_no_clock_survives_a_run(in_dqc_dir, factory_enabled, mode):
     """After a full run + teardown, no clock may still be ticking."""
     from qnpack.dqc.sim import DQCSimulation
 
     ns.sim_reset()
     sim = DQCSimulation()
-    sim.cfg.entanglement.method = "bsm"
-    net, protocol = _build(sim, factory_enabled=factory_enabled)
+    net, protocol = _build(sim, factory_enabled, mode)
 
     protocol.start()
     ns.sim_run()
@@ -163,35 +170,13 @@ def test_no_clock_survives_a_run(in_dqc_dir, factory_enabled):
     assert not stranded, f"clocks still running after teardown: {stranded}"
 
 
+@pytest.mark.parametrize("mode", ["cisco", "tket"])
 @pytest.mark.parametrize("factory_enabled", [False, True])
-def test_multi_run_simulation_terminates(in_dqc_dir, factory_enabled):
-    """Several sequential runs must all terminate.
-
-    A clock leaked by run *n* only manifests as a hang in run *n+1*, so a
-    single run is not enough to catch the regression.
-    """
-    import random
-
+def test_multi_run_simulation_terminates(in_dqc_dir, factory_enabled, mode):
+    """Each spawned worker must return a completed shot from the selected frontend."""
     from qnpack.dqc.sim import DQCSimulation
 
-    # Seed 50 deterministically reproduced the original hang.
-    random.seed(50)
     ns.sim_reset()
-
     sim = DQCSimulation()
-    sim.cfg.entanglement.method = "bsm"
-    sim.cfg.epr_factory.enabled = factory_enabled
-    if factory_enabled:
-        sim.cfg.epr_factory.pool_size_per_pair = 3
-        sim.cfg.epr_factory.comm_qubits_reserved = 4
-        sim.cfg.epr_factory.min_fidelity = 0.9
-    sim.cfg.sim.iterations = 3
-    sim.cfg.circuit.dist_commands_file = "commands/grover_4_2qpu.txt"
-    sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [21, 20]}"
-    sim.cfg.memory.T1 = float(sim.cfg.memory.T1)
-    sim.cfg.memory.T2 = float(sim.cfg.memory.T2)
-
-    results = sim.start(num_runs=3)
-
-    assert isinstance(results, list) and results, "expected result rows"
-    assert len(results[0]["results"]) == 3, "expected one row per run"
+    _configure(sim, factory_enabled, mode)
+    checked_grover_result(sim.start(num_runs=3), 3, mode)

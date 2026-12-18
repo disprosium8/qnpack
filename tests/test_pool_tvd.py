@@ -53,11 +53,13 @@ TOLERANCE_FLOOR = 0.25
 CASES = [
     {
         "name": "grover 4q / 2 QPUs",
+        "qpus": 2,
         "circuit": "commands/grover_4_2qpu.txt",
         "measure_qubits": "{1: [21, 20], 2: [21, 20]}",
     },
     {
         "name": "grover 4q / 3 QPUs",
+        "qpus": 3,
         "circuit": "commands/grover_4_3qpu.txt",
         "measure_qubits": "{1: [21, 20], 2: [20], 3: [20]}",
     },
@@ -107,6 +109,7 @@ def tvd(counts_a, counts_b):
 def run_sim(case, factory_enabled, runs=RUNS, pool_size=4):
     """Run one circuit and return its bitstring distribution plus pool stats."""
     from qnpack.dqc.sim import DQCSimulation
+    from tests.grover_support import checked_grover_result
 
     ns.sim_reset()
     sim = DQCSimulation()
@@ -135,7 +138,7 @@ def run_sim(case, factory_enabled, runs=RUNS, pool_size=4):
             generated += s["pairs_generated"]
             consumed += s["pairs_consumed"]
 
-    counts = dict(results[0]["counts"]) if results else {}
+    counts = dict(checked_grover_result(results, runs, "tket", case["qpus"])["counts"])
     return {"counts": counts, "generated": generated, "consumed": consumed}
 
 
@@ -164,7 +167,7 @@ def main():
         print(f"  baseline A          : {base_a['counts']}")
         print(f"  baseline B          : {base_b['counts']}")
         print(f"  factory             : {fact['counts']}")
-        print(f"  pairs gen/consumed  : {fact['generated']}/{fact['consumed']}")
+        print(f"  final shot endpoint totals (generated/consumed)  {fact['generated']}/{fact['consumed']}")
         print(f"  TVD base-vs-base    : {floor:.3f}   (noise floor)")
         print(f"  TVD base-vs-factory : {signal:.3f}   (budget {budget:.3f})")
 

@@ -69,6 +69,7 @@ def _watchdog():
 def run(factory_enabled, runs=RUNS):
     import netsquid as ns
     from qnpack.dqc.sim import DQCSimulation
+    from tests.grover_support import checked_grover_result
 
     ns.sim_reset()
     sim = DQCSimulation()
@@ -81,11 +82,7 @@ def run(factory_enabled, runs=RUNS):
     with contextlib.redirect_stdout(buf):
         rows = sim.start(num_runs=runs)
 
-    counts = {}
-    for row in rows:
-        for bits, n in dict(row.get("counts", {})).items():
-            counts[bits] = counts.get(bits, 0) + n
-    return counts
+    return dict(checked_grover_result(rows, runs, "cisco")["counts"])
 
 
 def tvd(a, b):

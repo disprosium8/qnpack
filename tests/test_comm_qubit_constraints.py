@@ -19,6 +19,7 @@ import logging
 import os
 import sys
 import threading
+from unittest.mock import patch
 
 sys.path.insert(
     0, os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -58,118 +59,98 @@ def main():
     _watchdog()
 
     import netsquid as ns
+    from qnpack.dqc.config import resolve_measure_qubits
+    from qnpack.dqc.frontends import load_frontend
     from qnpack.dqc.protocols.controller import ControllerProtocol
     from qnpack.dqc.sim import DQCSimulation
-
-    layouts = {}
-    orig_align = ControllerProtocol._align_pools_with_circuit
-
-    def align(self):
-        orig_align(self)
-        out = {}
-        for q, f in sorted(self.factory_by_qpu.items()):
-            for p, c in sorted(f.peer_configs.items()):
-                out[f"{q}->{p}"] = c["comm_positions"]
-        layouts["last"] = out
-        layouts["capacity"] = self._topology_comm_capacity()
-
-    ControllerProtocol._align_pools_with_circuit = align
+    from tests.grover_support import GROVER_COLUMNS
 
     def run(label, reserved, pool, shrink_to=None):
-        layouts.clear()
-        cap = _Capture()
-        clog = logging.getLogger("qnpack.dqc.protocols.controller")
-        clog.addHandler(cap)
         ns.sim_reset()
         sim = DQCSimulation()
         sim.cfg.entanglement.method = "bsm"
-
-        if shrink_to is not None:
-            # Patch the loaded topology down to a small comm count.
-            orig_load = sim.load_topology
-
-            def patched(topology_file=None):
-                data = orig_load(topology_file)
-                nodes = data[0]["nodes"] if isinstance(data, list) else data["nodes"]
-                for n in nodes:
-                    qs = n.get("qubitSettings", {}).get("qubits")
-                    if not qs:
-                        continue
-                    kept, ncomm = [], 0
-                    for q in qs:
-                        if q.get("type") == "communication":
-                            if ncomm >= shrink_to:
-                                continue
-                            ncomm += 1
-                        kept.append(q)
-                    n["qubitSettings"]["qubits"] = kept
-                return data
-
-            sim.load_topology = patched
-
         sim.cfg.epr_factory.enabled = True
         sim.cfg.epr_factory.pool_size_per_pair = pool
         sim.cfg.epr_factory.comm_qubits_reserved = reserved
         sim.cfg.epr_factory.min_fidelity = 0.9
         sim.cfg.sim.iterations = 1
+        sim.cfg.circuit.mode = "tket"
         sim.cfg.circuit.dist_commands_file = f"commands/{CASE}.txt"
+        sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [20], 3: [20]}"
+        frontend, source = load_frontend(sim.cfg.circuit, base_dir=sim.base_dir)
+        print(f"@@ {label}: mode={sim.cfg.circuit.mode} source={source}", flush=True)
+        topology = sim.load_topology()
+        if shrink_to is not None:
+            # Reclassify the other slots to preserve contiguous IDs and the
+            # circuit's data indices starting at position 20.
+            for node in topology[0]["nodes"]:
+                for qubit in node.get("qubitSettings", {}).get("qubits", []):
+                    if qubit["type"] == "communication" and int(qubit["ID"]) > shrink_to:
+                        qubit["type"] = "data"
+
+        observations = []
+        original = ControllerProtocol._align_pools_with_circuit
+
+        def align(controller):
+            original(controller)
+            slots = {
+                (qid, peer): tuple(config["comm_positions"])
+                for qid, factory in controller.factory_by_qpu.items()
+                for peer, config in factory.peer_configs.items()
+            }
+            observations.append((controller._topology_comm_capacity(),
+                                 controller._all_circuit_comm_positions(), slots))
+
+        # Spawned workers cannot populate this process's observations or logs.
+        cap = _Capture()
+        clog = logging.getLogger("qnpack.dqc.protocols.controller")
+        clog.addHandler(cap)
         try:
-            res = sim.start(num_runs=1)
-        except Exception as e:
-            print(f"@@ {label}: EXCEPTION {type(e).__name__}: {e}", flush=True)
-            return None
+            with patch.object(ControllerProtocol, "_align_pools_with_circuit", align):
+                row, columns, *_ = sim._run_one(
+                    0, resolve_measure_qubits(sim.cfg.circuit), frontend, topology
+                )
         finally:
             clog.removeHandler(cap)
 
-        counts = dict(res[0]["counts"]) if res else {}
-        print(f"@@ {label}: capacity={layouts.get('capacity')}", flush=True)
-        print(f"@@ {label}: layout={layouts.get('last')}", flush=True)
-        print(f"@@ {label}: counts={counts}", flush=True)
-        for w in cap.warnings[:4]:
-            print(f"@@ {label}: WARN {w}", flush=True)
-        if not cap.warnings:
-            print(f"@@ {label}: (no warnings)", flush=True)
+        (capacity, used, slots), = observations
+        print(f"@@ {label}: capacity={capacity} circuit={used}", flush=True)
+        print(f"@@ {label}: layout={slots} bitstring={row['bitstring']}", flush=True)
+        for warning in cap.warnings:
+            print(f"@@ {label}: WARN {warning}", flush=True)
 
-        # Assert nothing was allocated beyond hardware.
-        capm = layouts.get("capacity", {})
-        bad = []
-        for key, positions in (layouts.get("last") or {}).items():
-            qid = int(key.split("->")[0])
-            hw = capm.get(qid)
-            if hw is not None and positions and max(positions) >= hw:
-                bad.append((key, positions, hw))
-        print(f"@@ {label}: over-capacity allocations = "
-              f"{bad if bad else 'none'}", flush=True)
-        return {"over_capacity": bad, "warnings": cap.warnings}
+        # Grover uses the 1–2 and 1–3 links. QPU 1 splits its budget
+        # between both. With two communication slots it has no spare
+        # endpoint, so both links must drop their pools on both sides.
+        width = 20 if shrink_to is None else shrink_to
+        assert capacity == {1: width, 2: width, 3: width}, capacity
+        assert used == {1: {0, 1}, 2: {0}, 3: {0}}, used
+        assert columns == GROVER_COLUMNS["tket", 3]
+        assert len(row["bitstring"]) == 4 and set(row["bitstring"]) <= {"0", "1"}
+        expected = set() if shrink_to else {(1, 2), (2, 1), (1, 3), (3, 1)}
+        assert slots.keys() == expected, slots
+        for qid, hw in capacity.items():
+            free = set(range(hw)) - used[qid]
+            budget = min(reserved, len(free))
+            peers = [positions for (local, _), positions in slots.items() if local == qid]
+            allocated = [pos for positions in peers for pos in positions]
+            assert len(set(allocated)) == len(allocated) <= budget, allocated
+            assert set(allocated) <= free, (qid, allocated, free)
+            for positions in peers:
+                assert len(positions) == min(pool, budget // len(peers)), (qid, positions)
+            if reserved > len(free):
+                assert any(f"QPU_{qid} " in w and f"Clamping to {budget}." in w
+                           for w in cap.warnings), (qid, cap.warnings)
+        if label == "normal":
+            assert not cap.warnings, cap.warnings
 
     print("@@ === 1. normal (reserved=16, pool=8) ===", flush=True)
-    r1 = run("normal", 16, 8)
+    run("normal", 16, 8)
     print("@@ === 2. oversize (reserved=500, pool=100) ===", flush=True)
-    r2 = run("oversize", 500, 100)
+    run("oversize", 500, 100)
     print("@@ === 3. tiny hardware (2 comm qubits/QPU) ===", flush=True)
-    r3 = run("tinyhw", 16, 8, shrink_to=2)
+    run("tinyhw", 16, 8, shrink_to=2)
 
-    failures = []
-    for label, res in (("normal", r1), ("oversize", r2), ("tinyhw", r3)):
-        if res is None:
-            failures.append(f"{label}: simulation raised")
-            continue
-        if res["over_capacity"]:
-            failures.append(
-                f"{label}: allocated beyond hardware {res['over_capacity']}"
-            )
-    if r1 is not None and r1["warnings"]:
-        failures.append("normal: unexpected warnings on a fitting config")
-    if r2 is not None and not r2["warnings"]:
-        failures.append("oversize: no warning for an impossible reservation")
-    if r3 is not None and not r3["warnings"]:
-        failures.append("tinyhw: no warning when hardware cannot host pools")
-
-    print()
-    if failures:
-        for f in failures:
-            print(f"FAIL {f}", flush=True)
-        sys.exit(1)
     print("PASS: pool storage is bounded by topology comm-qubit capacity",
           flush=True)
 
