@@ -30,6 +30,7 @@ classifiers = [
 ]
 dependencies = [
     "munch==4.0.0",
+    "numpy",
     "pyyaml",
     "networkx",
     "matplotlib",
