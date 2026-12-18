@@ -44,6 +44,28 @@ Run [catalog](../../tests/test_hardware_catalog.py) and
 expected failure tracks the reporting defect. A timeout in the ordinary DQC
 sweep contributes an all-zero result, while the pre-labeled path drops that shot.
 
+### Replay a hardware sweep
+
+The [V48 regression](../../tests/test_dqc_network_hardware.py) runs an
+original point, one override and the original point again. A inherits
+`reference`, C selects it explicitly and B uses `fast`. A fresh network
+and lease epoch start each point. The runner keeps one clock and compares
+elapsed time relative to each start. Each QPU initializes a d=3 patch and
+executes one unpadded STAB round.
+
+| Change to `reference` | A and C completion | B completion | B wait |
+| --- | ---: | ---: | ---: |
+| Original or replay | 86,900 ns | 43,450 ns | 43,450 ns |
+| CNOT error probability from 0.0001 to 0.02 | 86,900 ns | 43,450 ns | 43,450 ns |
+| CNOT duration from 10,700 to 11,700 ns | 93,900 ns | 43,450 ns | 50,450 ns |
+
+Compare JSON manifests, effective channels, mutable model identities,
+lease validity and timings. Noisy syndrome bits can vary. The manifest
+describes local hardware. Full shot replay also needs the circuit, channel
+settings, random state and runtime events.
+
+Run both cases with `"$PY" -m pytest -q tests/test_dqc_network_hardware.py -k shared_profile_sweep`.
+
 ## Construct a network for local STAB programs
 
 P1.5.2 adds a keyword-only `processor_factory` to the existing
@@ -198,5 +220,16 @@ Launch the relevant standalone scripts as separate processes with `"$PY" tests/<
 | Are output distributions consistent for tket and Cisco? | `test_pool_tvd.py`, `test_cisco_factory.py` |
 
 The slot test runs the tket shot in-process so both the fault injection and the log handler reach the protocol. The distribution scripts exercise spawned workers.
+
+The P1.5.4 review identified three limits on the standalone checks.
+
+- Verify the logged frontend and source. Setting `dist_commands_file` alone
+  leaves the default Cisco mode active in `test_prefill_smoke.py`,
+  `test_comm_qubit_constraints.py` and `test_e2e_factory.py`.
+- The communication-capacity script installs a parent-process log handler
+  and layout probe. Spawned workers cannot populate them. An empty capture
+  gives no evidence of which slots the controller allocated.
+- The end-to-end script reads `proto.qpu_id`. The final protocol snapshot
+  exposes factory statistics by subprotocol name and omits that attribute.
 
 For the last row compare total variation distance against independent baseline runs. Keep the budget and sample sizes visible. A modal bitstring can fluctuate on a flat distribution. `_run_one` draws fresh randomness and hashes NetSquid RNG state. The hash cannot replay a shot. `_parallel_settings` rejects `sim.starting_seed`. Report discarded hangs separately from successes because `_execute_jobs` may omit them from returned rows.

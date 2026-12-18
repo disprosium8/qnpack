@@ -1,5 +1,6 @@
-"""V41. Inject local STAB processors through the fully wired DQC network."""
+"""V41 and V48. Construct and replay local STAB hardware on the DQC network."""
 
+import json
 from pathlib import Path
 
 import netsquid as ns
@@ -7,11 +8,12 @@ from netsquid.components.instructions import INSTR_CNOT, INSTR_H, INSTR_INIT, IN
 import pytest
 
 from qnpack.common.config import Config
-from qnpack.dqc.hardware import make_stab_processor, resolve_hardware
+from qnpack.dqc.hardware import hardware_sweep, make_stab_processor, open_stab_service, resolve_hardware
 from qnpack.dqc.network import build_network, create_qpu_nodes, load_topology
 from qnpack.dqc.protocols.qpu import DQC_EMIT
 from qnpack.ft.codes.surface_code import SurfaceCodeLayout, templates
-from qnpack.ft.execution.native import make_processor, make_program
+from qnpack.ft.execution import PositionBinding, ProgramRequest
+from qnpack.ft.execution.native import make_processor, make_program, noise_model_ids
 from qnpack.ft.execution.noise_models import TwoQubitDepolarNoiseModel
 
 
@@ -199,6 +201,98 @@ def test_resolved_sweep_point_builds_with_exact_overrides():
         cnot, = node.qmemory.get_physical_instructions(instruction=INSTR_CNOT)
         assert cnot.duration == duration
         assert cnot.quantum_noise_model.properties["depolar_prob"] == rate
+
+
+def _run_sweep_point(net, epoch, expected_ns):
+    """Reuse local positions and program names across independent sessions."""
+    layout = SurfaceCodeLayout(3)
+    init = templates.initialize(layout.total_qubits)
+    cycle = templates.patch_round(layout)
+    patches = {
+        entry.qpu_id: tuple(PositionBinding(entry.qpu_id, i, "patch", epoch)
+                            for i in range(20, 20 + layout.total_qubits))
+        for entry in net.hardware_inventory.nodes
+    }
+    live = {b for patch in patches.values() for b in patch}
+    service = open_stab_service(net, run_id="sweep", session_id=f"point-{epoch}",
+                                is_live=live.__contains__)
+    start = ns.sim_time()
+    try:
+        if epoch > 1:
+            old = tuple(PositionBinding(1, b.position, "patch", epoch - 1) for b in patches[1])
+            with pytest.raises(ValueError, match="stale"):
+                service.submit(ProgramRequest("sweep", "prep", "old", 1, init, old))
+        # A previous run's initialization cannot qualify these positions.
+        with pytest.raises(ValueError, match="Initialize"):
+            service.submit(ProgramRequest("sweep", "check", "early", 1, cycle, patches[1])).result(0)
+        rounds = []
+        for qid, patch in patches.items():
+            service.submit(ProgramRequest("sweep", "prep", f"init-{qid}", qid, init, patch))
+            rounds.append(service.submit(ProgramRequest("sweep", "check", f"round-{qid}", qid,
+                                                        cycle, patch)))
+        ns.sim_run()
+        results = [job.result(0) for job in rounds]
+        assert [r.finished_ns - start for r in results] == expected_ns
+        assert ns.sim_time() - start == max(expected_ns)
+        for qid, result in enumerate(results, 1):
+            assert len(result.records) == 8 and set(result.touched) == set(patches[qid])
+            processor = net.nodes[f"QPU_{qid}"].qmemory
+            # The last data CNOT on this qubit ends one readout before local completion.
+            local_tail = 2_500 if qid == 2 else 5_000
+            assert processor.delta_time([25]) == [local_tail + ns.sim_time() - result.finished_ns]
+    finally:
+        service.close().result(timeout=0)
+
+
+@pytest.mark.parametrize("field,original,changed", [
+    ("gates.two_q_error", .0001, .02),
+    ("durations_ns.cnot", 10_700, 11_700),
+])
+def test_shared_profile_sweep_replays_original_hardware_and_timing(field, original, changed):
+    cfg = _config(catalog=True)
+    cfg.hardware.assignments["LBNL-C"] = "reference"  # A inherits the same profile.
+    topology = _topology(True)
+    baseline = resolve_hardware(cfg, topology).manifest()
+    axis = {f"hardware.profiles.reference.{field}": [original, changed, original]}
+    points = hardware_sweep(cfg, topology, varying_params=axis)
+    processors = []  # Keep prior models alive so their identities cannot be recycled.
+    seen = set()
+    for epoch, point in zip((1, 2, 3), points, strict=True):
+        modified = epoch == 2
+        manifest = json.loads(json.dumps(point.manifest()))
+        assert (manifest["catalog_hash"] != baseline["catalog_hash"]) == modified
+        if not modified:
+            assert manifest == baseline
+        mapping = [(n["node_id"], n["qpu_id"], n["profile"], n["assignment_source"])
+                   for n in manifest["nodes"]]
+        assert mapping == [("LBNL-A", 1, "reference", "default"), ("LBNL-B", 2, "fast", "explicit"),
+                           ("LBNL-C", 3, "reference", "explicit")]
+        net, nodes, *_ = build_network(point, topology, processor_factory=make_stab_processor)
+        assert net.hardware_inventory is point.inventory
+        assert ns.get_qstate_formalism() == ns.QFormalism.STAB
+        for node, row, prior in zip(nodes, manifest["nodes"], baseline["nodes"], strict=True):
+            affected = modified and row["profile"] == "reference"
+            assert (row["profile_hash"] != prior["profile_hash"]) == affected
+            assert row["positions"] == ["communication"] * 20 + ["data"] * 20
+            model = manifest["profiles"][row["profile"]]
+            expected = baseline["profiles"][row["profile"]].copy()
+            if affected:
+                expected["cnot_ns" if field == "durations_ns.cnot" else "two_q_error"] = changed
+            assert model == expected
+            processor = node.qmemory
+            assert all(pos.is_empty for pos in processor.mem_positions)
+            ids = noise_model_ids(processor)
+            assert ids and seen.isdisjoint(ids)
+            seen.update(ids)
+            processors.append(processor)
+            cnot, = processor.get_physical_instructions(instruction=INSTR_CNOT)
+            assert cnot.duration == model["cnot_ns"]
+            assert cnot.quantum_noise_model.properties["depolar_prob"] == model["two_q_error"]
+        # Seven CNOTs on the critical path. Changing only error probability costs no time.
+        ref = 93_900 if modified and field == "durations_ns.cnot" else 86_900
+        _run_sweep_point(net, epoch, [ref, 43_450, ref])
+        assert point.manifest() == manifest
+    assert resolve_hardware(cfg, topology).manifest() == baseline
 
 
 @pytest.mark.parametrize("case,reason", [
