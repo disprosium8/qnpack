@@ -1,0 +1,31 @@
+topology:
+  file: topology/topology_v2.json
+
+hardware:
+  schema_version: 1
+  default_profile: reference
+  profiles:
+    reference:
+      memory: {model: T1T2NoiseModel, T1: 600000000, T2: 60000000}
+      gates:
+        noise_model: pauli_nonidentity_probability
+        parallel: true
+        one_q_error: 0.00001
+        two_q_error: 0.0001
+        reset_error: 0.0001
+        measurement_error: 0.001
+      durations_ns: {init: 1000, single_qubit: 5000, cnot: 10700, measure: 5000}
+      emission: {fidelity: 0.99, collection_efficiency: 0.8}
+    fast:
+      memory: {model: T1T2NoiseModel, T1: 200000, T2: 150000}
+      gates:
+        noise_model: pauli_nonidentity_probability
+        parallel: true
+        one_q_error: 0.0001
+        two_q_error: 0.001
+        reset_error: 0.001
+        measurement_error: 0.01
+      durations_ns: {init: 500, single_qubit: 2500, cnot: 5350, measure: 2500}
+      emission: {fidelity: 0.95, collection_efficiency: 0.4}
+  assignments:
+    LBNL-B: fast

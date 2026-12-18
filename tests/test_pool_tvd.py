@@ -118,6 +118,7 @@ def run_sim(case, factory_enabled, runs=RUNS, pool_size=4):
     sim.cfg.epr_factory.min_fidelity = 0.9
 
     sim.cfg.sim.iterations = 1
+    sim.cfg.circuit.mode = "tket"
     sim.cfg.circuit.dist_commands_file = case["circuit"]
     sim.cfg.circuit.measure_qubits = case["measure_qubits"]
 

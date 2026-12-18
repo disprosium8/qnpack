@@ -68,9 +68,46 @@ def require_cfg(cfg_section, key: str, section_name: str = "<unknown>"):
     return val
 
 
+class _ParameterLoader(yaml.SafeLoader):
+    """Check catalog files before PyYAML can overwrite duplicate keys.
+
+    Keep SafeLoader's existing merge and duplicate handling for legacy files.
+    This subclass does not change the process-wide YAML loader.
+    """
+
+    def construct_document(self, node):
+        self._catalog_nodes = set()
+        if isinstance(node, yaml.MappingNode):
+            self.flatten_mapping(node)
+            for key, value in node.value:
+                if key.value == "hardware":
+                    self._catalog_nodes.add(node)
+                    self._mark_hardware(value)
+        return super().construct_document(node)
+
+    def _mark_hardware(self, node):
+        if isinstance(node, yaml.MappingNode) and node not in self._catalog_nodes:
+            self._catalog_nodes.add(node)
+            self.flatten_mapping(node)
+            for _, value in node.value:
+                self._mark_hardware(value)
+
+    def construct_mapping(self, node, deep=False):
+        result = super().construct_mapping(node, deep=deep)
+        if node in self._catalog_nodes and len(result) != len(node.value):
+            seen = set()
+            for key, _ in node.value:
+                name = self.construct_object(key)
+                if name in seen:
+                    raise ValueError(f"Duplicate YAML key {name!r} at {key.start_mark}")
+                seen.add(name)
+        return result
+
+
 class Config:
     def __init__(self, config_file=Constants.DEFAULT_PARAM_FILE):
-        self._config = yaml.safe_load(open(config_file))
+        with open(config_file) as source:
+            self._config = yaml.load(source, Loader=_ParameterLoader)
         self._munch = munch.munchify(self._config)
 
     def __getattr__(self, name):

@@ -59,8 +59,8 @@ def run(sabotage):
     from qnpack.dqc.protocols.epr_pool import EPRPairPool
 
     counter = _Counter()
-    logging.getLogger().addHandler(counter)
     qpu_log = logging.getLogger("qnpack.dqc.protocols.qpu")
+    previous_level = qpu_log.level
     qpu_log.addHandler(counter)
     qpu_log.setLevel(logging.ERROR)
 
@@ -85,6 +85,8 @@ def run(sabotage):
         EPRPairPool.consume_slot = patched
 
     try:
+        from qnpack.dqc.config import resolve_measure_qubits
+        from qnpack.dqc.frontends import load_frontend
         from qnpack.dqc.sim import DQCSimulation
 
         ns.sim_reset()
@@ -95,12 +97,17 @@ def run(sabotage):
         sim.cfg.epr_factory.comm_qubits_reserved = 4
         sim.cfg.epr_factory.min_fidelity = 0.9
         sim.cfg.sim.iterations = 1
+        sim.cfg.circuit.mode = "tket"
         sim.cfg.circuit.dist_commands_file = f"commands/{CASE}.txt"
-        sim.start(num_runs=1)
+        sim.cfg.circuit.measure_qubits = "{1: [21, 20], 2: [20], 3: [20]}"
+        # A spawned worker inherits neither the injected fault nor the log
+        # handler. Exercise the same single-shot protocol here in this process.
+        frontend, _ = load_frontend(sim.cfg.circuit, base_dir=sim.base_dir)
+        sim._run_one(0, resolve_measure_qubits(sim.cfg.circuit), frontend, sim.load_topology())
     finally:
         EPRPairPool.consume_slot = original
-        logging.getLogger().removeHandler(counter)
         qpu_log.removeHandler(counter)
+        qpu_log.setLevel(previous_level)
 
     return counter.hits
 
