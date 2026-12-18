@@ -11,15 +11,11 @@ import numpy as np
 import pytest
 
 from qnpack.common.config import Config
-from qnpack.dqc.models.node_builder import CustomEmissionNoiseModel, QPUNodeBuilder
+from qnpack.dqc.models.node_builder import CustomEmissionNoiseModel
 from qnpack.dqc.network.topology import create_qpu_nodes, load_topology
 from qnpack.dqc.protocols.qpu import DQC_EMIT
 from qnpack.ft.codes.surface_code import SurfaceCodeLayout
 from qnpack.ft.codes.surface_code.templates import initialize, patch_round
-from qnpack.ft.execution import (
-    PositionBinding, ProgramRequest, QpuExecutionService, QpuSpec, StateSessionSpec,
-    netsquid_stab,
-)
 from qnpack.ft.execution.native import make_processor, make_program
 from qnpack.ft.execution.noise_models import (
     BitFlipNoiseModel, SingleQubitDepolarNoiseModel, TwoQubitDepolarNoiseModel,
@@ -175,44 +171,3 @@ def test_default_d3_processor_timing(config, mode, init_ns, round_ns):
     ns.sim_run()
     assert ns.sim_time() - init_ns == round_ns
     assert set(program.output) - {"last"} == {s.name for s in layout.all_stabilizers}
-
-
-class _LostSpectator(AssertionError):
-    """Only the final observed teardown defect is expected to fail."""
-
-
-@pytest.mark.xfail(raises=_LostSpectator, strict=True, reason="P1.5.3 must detach borrowed memory")
-def test_borrowed_session_preserves_spectator(config, monkeypatch):
-    # Reproduce the specification §2.2 probe until a public borrowing API exists.
-    profile = PhysicalProfile()
-    monkeypatch.setattr(QPUNodeBuilder, "_create_qpu",
-                        lambda self, name, num_positions: make_processor(name, num_positions, profile))
-    processor = _node_a(config).qmemory
-    assert processor.num_positions == 40
-    spectator, = ns.qubits.create_qubits(1)
-    ns.qubits.operate(spectator, ns.X)
-    processor.put(spectator, positions=[39])
-    monkeypatch.setattr(netsquid_stab, "make_processor", lambda *_: processor)
-    spec = StateSessionSpec("run", "borrow", (QpuSpec(1, 40, profile),))
-    binding = tuple(PositionBinding(1, i, "patch", 1) for i in range(20, 37))
-    service = QpuExecutionService(netsquid_stab.NetSquidStabBackend(), spec,
-                                  is_live=binding.__contains__, now_ns=ns.sim_time)
-    try:
-        init = service.submit(ProgramRequest("run", "patch", "init", 1, initialize(17), binding))
-        cycle = patch_round(SurfaceCodeLayout(3))
-        pending = service.submit(ProgramRequest("run", "patch", "round", 1, cycle, binding))
-        ns.sim_run()
-        assert init.result(timeout=0).finished_ns == 1000
-        result = pending.result(timeout=0)
-        assert len(result.records) == 8
-        assert result.finished_ns == ns.sim_time() == 86900
-        assert all(p.is_empty for p in processor.mem_positions[:20])
-        assert all(not p.is_empty for p in processor.mem_positions[20:37])
-        assert processor.peek(39)[0] is spectator
-    finally:
-        service.close().result(timeout=0)
-    assert ns.sim_time() == 86900
-    if processor.mem_positions[39].is_empty:
-        raise _LostSpectator("Closing the borrowed session discarded position 39")
-    assert processor.peek(39)[0] is spectator
-    assert ns.qubits.measure(spectator)[0] == 1

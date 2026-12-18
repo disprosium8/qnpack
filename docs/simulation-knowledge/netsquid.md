@@ -24,11 +24,20 @@ NetSquid simulation time is in ns here. Reset at independent trial boundaries. A
 
 P1.3 implements a local Clifford subset of I05, I07 and I18. The [templates](../../qnpack/ft/codes/surface_code/templates.py) contain immutable instructions and output keys. Each template is one parallel batch. Layer boundaries group disjoint gates, and the next gate starts as soon as its own operands are available. A feedback decision or synchronization barrier requires another submission.
 
-- The runner selects STAB and seeds the simulation before opening a [native session](../../qnpack/ft/execution/netsquid_stab.py). The runner alone drives the simulation clock. The adapter creates a timed processor for each supplied QPU and a fresh native program per dispatch. NetSquid owns the live state and noise. A masked profile retains instruction durations.
+- The runner selects STAB and seeds the simulation before opening a [native session](../../qnpack/ft/execution/netsquid_stab.py). The runner alone drives the simulation clock. The adapter uses private processors by default and creates a fresh native program per dispatch. NetSquid owns the live state and noise. A masked profile retains instruction durations.
 - Create one [execution service](../../qnpack/ft/execution/service.py) per shot with the caller's live lease check and simulation clock. Supply a binding tuple indexed by template position. Every entry carries a physical QPU, position, lease and epoch. Initialize before use under each new lease. A reset starts a new physical lifetime. Optional directed CNOT edges constrain local coupling.
 - Queue submissions per processor. Other QPUs can run concurrently. A repeated program ID with identical content returns its existing future. Records are ordered by template key and namespaced by run, session and program. Physical readout times come from the per-operand schedule. The service publishes a complete batch at the processor callback. Never wait on a pending future from the simulator thread.
 - Canceling a queued request leaves active batches intact. Canceling active work fences the shot and drains it at batch boundaries. Close the service in cleanup, driving any remaining events from the runner. The service checks epochs again on completion. Backend failures invalidate the shot.
 - The local adapter has no factory or remote state handoff. The distributed experiment delivers Bell halves to its own processors and dispatches node templates there. The service rejects submissions that require Bell handoff. The current service takes explicit QPU inventories and a caller-owned lease predicate. Automatic allocation, the logical runtime and external worker protocols remain separate milestones.
+
+P1.5.3 adds [DQC borrowing](dqc.md#borrow-network-processors-for-a-local-patch).
+The backend accepts a live `borrowed_processors` mapping keyed by QPU ID.
+Keep it local to the worker. Validate the entire mapping before claiming
+processors. A session token on each component prevents overlapping claims.
+The session observes program completion and failure independently of existing
+network callbacks and removes both handlers before publishing each result.
+Close resets only private processors. See the
+[exclusive dispatch tests](../../tests/test_ft_borrowed_processors.py).
 
 P1.4 uses one local session per supported single-patch or monolithic corridor trial in the sibling repository. The ideal corridor alone requests `QpuSpec.untimed_reference=True` with zero durations, zero noise and no padding. NetSquid can drop parallel measurement results at zero physical duration, so that validated mode uses ideal instructions. For ordinary noiseless simulations use `profile.without_noise()` to retain all timings.
 

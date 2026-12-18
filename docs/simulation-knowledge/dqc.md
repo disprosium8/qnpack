@@ -40,10 +40,9 @@ for node in point.inventory.nodes:
 Run [catalog](../../tests/test_hardware_catalog.py) and
 [topology](../../tests/test_hardware_inventory.py) checks with the
 [DQC](../../tests/test_dqc_hardware_baseline.py) and
-[processor](../../tests/test_qpu_hardware_baseline.py) baselines. Strict expected
-failures isolate two existing defects. Session closure discards an unrelated
-qubit on a borrowed processor. A timeout in the ordinary DQC sweep contributes
-an all-zero result, while the pre-labeled path drops that shot.
+[processor](../../tests/test_qpu_hardware_baseline.py) baselines. One strict
+expected failure tracks the reporting defect. A timeout in the ordinary DQC
+sweep contributes an all-zero result, while the pre-labeled path drops that shot.
 
 ## Construct a network for local STAB programs
 
@@ -73,9 +72,8 @@ The first argument can also be a resolved `HardwarePoint` from a sweep.
 Each [factory call](../../qnpack/dqc/hardware/processor.py) receives the DQC
 processor name and the exact inventory entry. It returns one fresh processor,
 which becomes `node.qmemory`. The same constructor works standalone. Call
-`entry.as_qpu_spec()` for its local model, ID and capacity. Opening a session
-with that spec still creates private processors. Borrowing the network's
-processors is planned for P1.5.3.
+`entry.as_qpu_spec()` for its local model, ID and capacity. A spec contains
+no live processor references.
 
 Keep the legacy constructor for physical circuits and EPR delivery. Named
 profiles qualify local STAB instructions only. The network preserves BSM and
@@ -83,6 +81,54 @@ factory ports, but the STAB constructor supplies no emission gate.
 `DQCSimulation` rejects named catalogs until the protocols support them.
 See the [processor validation](../../tests/test_hardware_processor.py) and
 [network wiring and timing](../../tests/test_dqc_network_hardware.py) tests.
+
+## Borrow network processors for a local patch
+
+P1.5.3 opens one [execution service](../../qnpack/dqc/hardware/session.py)
+across all the network's QPUs. Continue the example above in the same process.
+The fixture grants a single lease for the 17 data-region positions needed
+by a distance-three patch on A. An allocator can supply a changing lease
+predicate in place of this fixed membership check.
+
+```python
+from qnpack.dqc.hardware import open_stab_service
+from qnpack.ft.codes.surface_code import SurfaceCodeLayout, templates
+from qnpack.ft.execution import PositionBinding, ProgramRequest
+
+layout = SurfaceCodeLayout(3)
+patch = tuple(PositionBinding(1, pos, "patch-A", 1) for pos in range(20, 37))
+service = open_stab_service(net, run_id="trial", session_id="local", is_live=patch.__contains__)
+try:
+    init = service.submit(ProgramRequest(
+        "trial", "A", "init", 1, templates.initialize(layout.total_qubits), patch))
+    cycle = service.submit(ProgramRequest(
+        "trial", "A", "round", 1, templates.patch_round(layout), patch))
+    ns.sim_run()
+    assert init.result(timeout=0).finished_ns == 1_000
+    result = cycle.result(timeout=0)
+    assert result.finished_ns == 86_900 and len(result.records) == 8
+finally:
+    service.close().result(timeout=0)
+```
+
+Only the outer runner drives time. This isolated example has no other workers
+or timers. In a live runner, stop at the required boundary and let active
+programs drain before inspecting the close future. Keep leases live through
+completion. Successful detach leaves the processor and its stored qubits
+with the network. Initialize positions explicitly under each new lease.
+
+Keep all submissions on the service while borrowed. Registration prevents
+another service from claiming those processors. Direct NetSquid calls bypass
+this protection. Leave communication positions, EPR workers and circuit
+dispatch idle. On failed drain, discard the shot and let the network owner
+perform teardown.
+
+The [borrowing tests](../../tests/test_dqc_borrowed_stab.py) cover spectator
+state, lease epochs, cancellation and independent timers. The
+[two-QPU tests](../../tests/test_dqc_heterogeneous_timing.py) start both patches
+at zero. The fast patch completes at 43,450 ns and the reference at 86,900 ns.
+NetSquid applies each fast data qubit's outstanding local idle time plus the
+43,450 ns wait once at its next access. Avoid adding a second memory channel.
 
 ## Trace a pooled pair
 

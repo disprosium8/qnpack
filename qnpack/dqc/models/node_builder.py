@@ -54,7 +54,7 @@ import netsquid as ns
 from qnpack.common.logging import setup_logging
 from qnpack.common.config import Config
 from qnpack.dqc.hardware import HardwareInventory, validate_stab_processor
-from qnpack.dqc.hardware.processor import noise_model_ids
+from qnpack.ft.execution.native import noise_model_ids
 from qnpack.oneG.lib.operators import create_meas_ops
 from qnpack.APE.lib.custom_qubitapi import my_gmeasure, my_measure
 

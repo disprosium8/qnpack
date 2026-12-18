@@ -59,6 +59,59 @@ def make_processor(name: str, num_positions: int, profile: PhysicalProfile) -> Q
     )
 
 
+def _channel(model):
+    # Equal numeric rates can describe different Pauli distributions.
+    return None if model is None else (type(model), dict(model.properties))
+
+
+def noise_model_ids(processor: QuantumProcessor) -> set[int]:
+    """A processor may share noise models within its own gate table and memory."""
+    models = [gate.quantum_noise_model for gate in processor.get_physical_instructions()]
+    models.extend(pos.models["noise_model"] for pos in processor.mem_positions)
+    return {id(model) for model in models if model is not None}
+
+
+def validate_processor(processor: QuantumProcessor, num_positions: int,
+                       profile: PhysicalProfile, label: str) -> None:
+    """Check the installed local model without submitting work or touching qubits.
+
+    Schema 1 uses unrestricted local gates and one memory profile across roles.
+    Emission and transport are outside this local instruction set.
+    """
+    if not isinstance(processor, QuantumProcessor):
+        raise TypeError(f"{label}: expected a NetSquid QuantumProcessor")
+    if processor.num_positions != num_positions:
+        raise ValueError(f"{label}: processor capacity differs from topology")
+    for key in ("qin_noise_model", "qout_noise_model"):
+        if processor.models[key] is not None:
+            raise ValueError(f"{label}: unexpected processor channel {key}")
+    if processor.fallback_to_nonphysical or processor.get_composite_instructions():
+        raise ValueError(f"{label}: unexpected fallback or composite instructions")
+
+    expected = {p.instruction: p for p in physical_instructions(profile)}
+    for actual in processor.get_physical_instructions():
+        gate = actual.instruction
+        reference = expected.pop(gate, None)
+        if reference is None or actual.topology is not None or actual.instr_params:
+            raise ValueError(f"{label}: unsupported instruction or topology for {gate.name}")
+        if actual.duration != reference.duration or actual.parallel != reference.parallel:
+            raise ValueError(f"{label}: incompatible duration or parallelism for {gate.name}")
+        if (actual.apply_q_noise_after != reference.apply_q_noise_after
+                or actual.classical_noise_model is not None
+                or _channel(actual.quantum_noise_model) != _channel(reference.quantum_noise_model)):
+            raise ValueError(f"{label}: incompatible noise channel or order for {gate.name}")
+    if expected:
+        missing = sorted(gate.name for gate in expected)
+        raise ValueError(f"{label}: missing physical instructions {missing}")
+
+    memory = None
+    if profile.t1_ns:
+        memory = (T1T2NoiseModel, {"T1": profile.t1_ns, "T2": profile.t2_ns})
+    for index, position in enumerate(processor.mem_positions):
+        if _channel(position.models["noise_model"]) != memory:
+            raise ValueError(f"{label}: incompatible memory model at position {index}")
+
+
 def make_program(template: ProgramTemplate) -> QuantumProgram:
     """Emit one parallel batch in template order, leaving placement to dispatch."""
     return _emit_program(template, physical=True)
