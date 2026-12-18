@@ -130,6 +130,44 @@ at zero. The fast patch completes at 43,450 ns and the reference at 86,900 ns.
 NetSquid applies each fast data qubit's outstanding local idle time plus the
 43,450 ns wait once at its next access. Avoid adding a second memory channel.
 
+## Verify multiple patches on one QPU
+
+For P1.5.3a (V50), set `cfg.topology.file = "topology/topology_ft_100d_20c.json"`
+before the `load_topology` call above. The [larger topology](../../qnpack/dqc/topology/topology_ft_100d_20c.json)
+keeps the wiring and the 20 communication positions (0–19) on each QPU.
+It expands the data region to positions 20–119. Use inventory roles when
+binding patches. Local STAB gates assume unrestricted connectivity. The
+listed interface CNOT pairs describe the original communication links.
+
+Each d=3 patch occupies nine data and eight syndrome positions. The
+[topology checks](../../tests/test_dqc_ft_topology.py) and
+[capacity tests](../../tests/test_dqc_multipatch_leases.py) cover three cases.
+
+| Per-QPU data region | Reserved workspace | Resident patches | Spare positions |
+| --- | ---: | ---: | ---: |
+| 20 (unchanged physical control) | 0 | 1 | 3 |
+| 100 | 0 | 5 | 15 |
+| 100 | 23 | 4 | 9 |
+
+The 23 positions are the extra footprint of a gap-zero corridor beyond its
+two operands. The [test fixture](../../tests/multipatch_support.py) reserves
+that space without running surgery. It supplies a deterministic lease table
+to the existing service. The general allocator remains P2 work.
+
+The [logical tests](../../tests/test_dqc_multipatch_logical.py) check both
+measurement bases, separate syndrome records and safe reuse after reset.
+The [timing tests](../../tests/test_dqc_multipatch_timing.py) queue two
+patches on A and run a third on B. A executes its programs in sequence.
+At the 173,800 ns barrier, the first patch on A has waited 86,900 ns and
+the patch on B has waited 130,350 ns. Check each wait together with the
+individual data qubit's local idle time on first access.
+
+Run V50 from the repository root with `PY` set as in [AGENTS.md](../../AGENTS.md).
+
+```sh
+"$PY" -m pytest -q tests/test_dqc_ft_topology.py tests/test_dqc_multipatch_*.py
+```
+
 ## Trace a pooled pair
 
 For lifecycle details read [architecture sections 4 and 6](../../qnpack/dqc/ARCHITECTURE.md). Check the following transitions in both endpoints.
