@@ -223,9 +223,9 @@ def test_dqc_cannot_silently_run_a_catalog_as_legacy(tmp_path):
 
     mixed = tmp_path / "parameters.yml"
     mixed.write_text(LEGACY.read_text() + "\n" + NAMED.read_text()[NAMED.read_text().index("hardware:"):])
-    with pytest.raises(ValueError, match="configuration resolution only"):
+    with pytest.raises(ValueError, match="local construction only"):
         DQCSimulation(parameter_file=mixed, output_dir=tmp_path)
-    with pytest.raises(ValueError, match="configuration resolution only"):
+    with pytest.raises(ValueError, match="local construction only"):
         DQCSimulation(parameter_file=LEGACY, output_dir=tmp_path, fixed_params={FAST_ERROR: .1})
 
 

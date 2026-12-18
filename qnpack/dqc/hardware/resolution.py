@@ -7,7 +7,6 @@ from itertools import product
 from pathlib import Path
 
 from qnpack.common.config import Config
-from ..network.topology import load_topology
 from .catalog import HardwareProfileCatalog, _SWEEP_FIELDS
 from .inventory import HardwareInventory
 
@@ -103,6 +102,8 @@ def hardware_sweep(cfg, topology_data, *, varying_params=None, fixed_params=None
 
 def load_hardware(parameter_file, *, base_dir=None, overrides=None) -> HardwarePoint:
     """Read parameters and topology relative to the parameter file unless overridden."""
+    from ..network.topology import load_topology
+
     cfg = Config(parameter_file)
     directory = Path(parameter_file).resolve().parent if base_dir is None else base_dir
     topology = load_topology(cfg.topology.file, base_dir=directory)

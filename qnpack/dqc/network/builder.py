@@ -26,12 +26,14 @@ from .channels import (
     connect_factory_plane,
     connect_qpu_classical,
 )
-from .topology import create_bsm_nodes, create_controller_node, create_qpu_nodes
+from .topology import (
+    _construction_inputs, _create_qpu_nodes, create_bsm_nodes, create_controller_node,
+)
 
 log = logging.getLogger(__name__)
 
 
-def build_network(cfg, topology_data):
+def build_network(cfg, topology_data, *, processor_factory=None):
     """Build the entire network from parsed topology data.
 
     Creates QPU nodes, BSM nodes, and the controller, then wires every
@@ -44,22 +46,28 @@ def build_network(cfg, topology_data):
 
     Parameters
     ----------
-    cfg : Config
-        Parsed ``parameters.yml``.
+    cfg : Config or HardwarePoint
+        Parsed ``parameters.yml`` or a resolved point including network settings.
     topology_data : list
         As returned by :func:`.topology.load_topology`.
+    processor_factory : callable, optional
+        Constructor taking a processor name and QpuInventoryEntry. Named
+        profiles support local STAB work only. No protocols are started here.
 
     Returns
     -------
     tuple
         ``(net, qpu_nodes, bsm_nodes, ctrl, qpu_info, bsm_info)``
     """
+    cfg, inventory = _construction_inputs(cfg, topology_data, processor_factory)
     net = Network("dqc-net")
+    if inventory is not None:
+        net.hardware_inventory = inventory
     params = ChannelParams(cfg)
 
     # ── Nodes ────────────────────────────────────────────────────────────
-    qpu_nodes, qpu_info = create_qpu_nodes(
-        cfg, topology_data, params.fiber_depolar_rate
+    qpu_nodes, qpu_info = _create_qpu_nodes(
+        cfg, topology_data, params.fiber_depolar_rate, inventory, processor_factory
     )
     for node in qpu_nodes:
         net.add_node(node)

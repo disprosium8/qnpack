@@ -118,15 +118,15 @@ class DQCSimulation(Simulation):
                  *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        # Until the builders consume the inventory, a catalog mixed with
-        # legacy fields would silently run every QPU on the legacy model.
+        # The local STAB builder does not implement the physical command set
+        # or emission protocol required by the circuit runner.
         sweep_keys = (*(self.fixed_params or ()), *(self.varying_params or ()))
         if (hasattr(self.cfg, "hardware")
                 or hasattr(getattr(self.cfg, "logical", None), "hardware_profile_file")
                 or any(str(key).startswith("hardware.") for key in sweep_keys)):
             raise ValueError(
-                "Named QPU hardware is supported for configuration resolution only. "
-                "Use qnpack.dqc.hardware.load_hardware to inspect a catalog."
+                "Named QPU hardware supports local construction only. "
+                "Use build_network with processor_factory=make_stab_processor."
             )
 
         ns.set_qstate_formalism(cfg_util.resolve_formalism(self.cfg))

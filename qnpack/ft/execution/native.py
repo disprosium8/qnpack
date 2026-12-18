@@ -25,8 +25,8 @@ _INSTRUCTIONS = {
 }
 
 
-def make_processor(name: str, num_positions: int, profile: PhysicalProfile) -> QuantumProcessor:
-    """Build a timed processor. NetSquid owns memory noise between instructions."""
+def physical_instructions(profile: PhysicalProfile) -> list[PhysicalInstruction]:
+    """Return fresh local instructions and noise models for this profile."""
     durations = instruction_durations(profile)
     single = SingleQubitDepolarNoiseModel(profile.p_1q) if profile.p_1q else None
     models = {
@@ -38,13 +38,18 @@ def make_processor(name: str, num_positions: int, profile: PhysicalProfile) -> Q
         "z": single,
         "idle": SingleQubitDepolarNoiseModel(profile.p_idle) if profile.p_idle else None,
     }
-    instructions = [
+    return [
         PhysicalInstruction(
             instruction, duration=durations[opcode], parallel=True,
             quantum_noise_model=models[opcode], apply_q_noise_after=opcode != "measure",
         )
         for opcode, instruction in _INSTRUCTIONS.items()
     ]
+
+
+def make_processor(name: str, num_positions: int, profile: PhysicalProfile) -> QuantumProcessor:
+    """Build a timed processor. NetSquid owns memory noise between instructions."""
+    instructions = physical_instructions(profile)
     memory = None
     if profile.t1_ns and profile.t2_ns:
         memory = [T1T2NoiseModel(T1=profile.t1_ns, T2=profile.t2_ns)] * num_positions

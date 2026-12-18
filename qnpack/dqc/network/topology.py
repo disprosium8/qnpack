@@ -13,10 +13,14 @@ import json
 import logging
 import os
 
+import netsquid as ns
+from munch import munchify
 from netsquid.components.clock import Clock
 from netsquid.nodes import Node
 
 from qnpack.common.config import require_cfg
+from qnpack.dqc.config import resolve_formalism
+from qnpack.dqc.hardware import HardwareInventory, HardwarePoint, HardwareProfileCatalog, resolve_hardware
 from qnpack.dqc.models.node_builder import (
     QPUNodeBuilder,
     create_bsm_nodes_from_topology,
@@ -54,7 +58,33 @@ def load_topology(topology_file, base_dir=None):
     return data
 
 
-def create_qpu_nodes(cfg, topology_data, fiber_depolar_rate):
+def _construction_inputs(cfg, topology_data, processor_factory):
+    """Select the legacy path or validate every local STAB profile before construction."""
+    if isinstance(cfg, HardwarePoint):
+        point = cfg
+        if HardwareProfileCatalog.from_params(point.parameters) != point.catalog:
+            raise ValueError("QPU parameters changed after resolution. Resolve the hardware again.")
+        if HardwareInventory.from_topology(point.catalog, topology_data) != point.inventory:
+            raise ValueError("Resolved QPU inventory differs from topology positions or roles")
+        if point.catalog.legacy and processor_factory is None:
+            return munchify(point.parameters), None
+    elif processor_factory is None and not hasattr(cfg, "hardware"):
+        return cfg, None
+    else:
+        point = resolve_hardware(cfg, topology_data)
+    if processor_factory is None:
+        raise ValueError("Named QPU hardware requires an explicit processor_factory")
+    if point.catalog.legacy:
+        raise ValueError("Legacy DQC uses its default processor. Supply hardware.profiles for local STAB.")
+    cfg = munchify(point.parameters)
+    if resolve_formalism(cfg) != ns.QFormalism.STAB or ns.get_qstate_formalism() != ns.QFormalism.STAB:
+        raise ValueError("Local QPU construction requires sim.formalism and NetSquid to select STAB")
+    for entry in point.inventory.nodes:
+        entry.as_qpu_spec()
+    return cfg, point.inventory
+
+
+def create_qpu_nodes(cfg, topology_data, fiber_depolar_rate, *, processor_factory=None):
     """Build the QPU nodes described by *topology_data*.
 
     Node count and per-QPU qubit counts come from the topology file, which
@@ -62,13 +92,25 @@ def create_qpu_nodes(cfg, topology_data, fiber_depolar_rate):
     ``cfg`` values are only fallbacks for the (unused) path that builds QPUs
     without a topology.
 
-    All physical parameters are **required** from ``parameters.yml``.
+    Pass a processor_factory(name, entry) for local STAB construction from
+    a named catalog or a resolved HardwarePoint. No legacy fields are required
+    in that case.
 
     Returns
     -------
     tuple
         ``(qpu_nodes, qpu_info)``
     """
+    cfg, inventory = _construction_inputs(cfg, topology_data, processor_factory)
+    return _create_qpu_nodes(cfg, topology_data, fiber_depolar_rate, inventory, processor_factory)
+
+
+def _create_qpu_nodes(cfg, topology_data, fiber_depolar_rate, inventory, processor_factory):
+    if inventory is not None:
+        return QPUNodeBuilder._create_nodes_from_inventory(
+            topology_data, inventory, processor_factory=processor_factory,
+            missing_length_km=require_cfg(cfg.channel, 'missing_length_km', 'channel'),
+        )
     builder = QPUNodeBuilder(
         n=require_cfg(cfg.qpu, 'num_qpu_nodes', 'qpu'),
         num_qubits=require_cfg(cfg.qpu, 'qubits', 'qpu'),

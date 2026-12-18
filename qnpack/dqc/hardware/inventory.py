@@ -4,6 +4,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
+from qnpack.ft.execution import QpuSpec
+
 from .catalog import HardwareProfile, HardwareProfileCatalog
 
 
@@ -67,6 +69,10 @@ class QpuInventoryEntry:
     @property
     def profile_hash(self) -> str:
         return self.profile.profile_hash
+
+    def as_qpu_spec(self) -> QpuSpec:
+        """Describe the local FT processor without opening a state session."""
+        return QpuSpec(self.qpu_id, len(self.positions), self.profile.as_ft_profile())
 
 
 @dataclass(frozen=True, slots=True)

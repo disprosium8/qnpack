@@ -8,11 +8,9 @@
 
 ## Inspect QPU hardware before construction
 
-P1.5.1 adds [configuration resolution](../../qnpack/dqc/hardware/resolution.py).
-The DQC runner still builds legacy processors. It rejects named catalogs at
-startup until the builders can consume the inventory. From the repository
-root, inspect the [synthetic fixture](../../tests/configs/hardware_profiles.yml)
-without starting a simulation.
+Use [configuration resolution](../../qnpack/dqc/hardware/resolution.py) to
+inspect the [synthetic fixture](../../tests/configs/hardware_profiles.yml)
+from the repository root without starting a simulation.
 
 ```python
 from qnpack.dqc.hardware import load_hardware
@@ -46,6 +44,45 @@ Run [catalog](../../tests/test_hardware_catalog.py) and
 failures isolate two existing defects. Session closure discards an unrelated
 qubit on a borrowed processor. A timeout in the ordinary DQC sweep contributes
 an all-zero result, while the pre-labeled path drops that shot.
+
+## Construct a network for local STAB programs
+
+P1.5.2 adds a keyword-only `processor_factory` to the existing
+[network](../../qnpack/dqc/network/builder.py) and
+[topology](../../qnpack/dqc/network/topology.py) builders. The caller selects
+the formalism. Run this example in a fresh process from the repository root.
+
+```python
+import netsquid as ns
+from qnpack.common.config import Config
+from qnpack.dqc.hardware import make_stab_processor
+from qnpack.dqc.network import build_network, load_topology
+
+cfg = Config("tests/configs/hardware_profiles.yml")
+topology = load_topology(cfg.topology.file, base_dir="qnpack/dqc")
+ns.set_qstate_formalism(ns.QFormalism.STAB)
+net, nodes, bsms, controller, qpu_info, bsm_info = build_network(
+    cfg, topology, processor_factory=make_stab_processor,
+)
+for node, entry in zip(nodes, net.hardware_inventory.nodes, strict=True):
+    spec = entry.as_qpu_spec()
+    print(entry.node_id, node.qmemory.name, entry.profile_name, spec.profile.dur_cnot_ns)
+```
+
+The first argument can also be a resolved `HardwarePoint` from a sweep.
+Each [factory call](../../qnpack/dqc/hardware/processor.py) receives the DQC
+processor name and the exact inventory entry. It returns one fresh processor,
+which becomes `node.qmemory`. The same constructor works standalone. Call
+`entry.as_qpu_spec()` for its local model, ID and capacity. Opening a session
+with that spec still creates private processors. Borrowing the network's
+processors is planned for P1.5.3.
+
+Keep the legacy constructor for physical circuits and EPR delivery. Named
+profiles qualify local STAB instructions only. The network preserves BSM and
+factory ports, but the STAB constructor supplies no emission gate.
+`DQCSimulation` rejects named catalogs until the protocols support them.
+See the [processor validation](../../tests/test_hardware_processor.py) and
+[network wiring and timing](../../tests/test_dqc_network_hardware.py) tests.
 
 ## Trace a pooled pair
 

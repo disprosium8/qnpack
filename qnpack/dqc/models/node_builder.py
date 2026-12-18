@@ -53,6 +53,8 @@ import netsquid as ns
 
 from qnpack.common.logging import setup_logging
 from qnpack.common.config import Config
+from qnpack.dqc.hardware import HardwareInventory, validate_stab_processor
+from qnpack.dqc.hardware.processor import noise_model_ids
 from qnpack.oneG.lib.operators import create_meas_ops
 from qnpack.APE.lib.custom_qubitapi import my_gmeasure, my_measure
 
@@ -431,6 +433,36 @@ class QPUNodeBuilder:
             ``(qpu_nodes, qpu_info)`` where ``qpu_info`` maps QPU label to
             qubit/connection info.
         """
+        def create_processor(name, info):
+            return self._create_qpu(name, num_positions=info["num_qubits"])
+
+        return self._assemble_nodes(topology_data, self.missing_length_km, create_processor)
+
+    @staticmethod
+    def _create_nodes_from_inventory(topology_data, inventory: HardwareInventory, *,
+                                     missing_length_km, processor_factory):
+        """Use resolved local processors with the same node and port construction."""
+        used_models = set()
+
+        def create_processor(name, info):
+            entry = inventory.nodes[info["qpu_id"] - 1]
+            processor = processor_factory(name, entry)
+            validate_stab_processor(processor, entry)
+            if processor.supercomponent is not None:
+                raise ValueError(f"{entry.node_id}: processor already attached to another node")
+            if processor.name != name:
+                raise ValueError(f"{entry.node_id}: expected processor name {name!r}")
+            models = noise_model_ids(processor)
+            if used_models.intersection(models):
+                raise ValueError(f"{entry.node_id}: noise model shared between QPUs")
+            used_models.update(models)
+            return processor
+
+        return QPUNodeBuilder._assemble_nodes(topology_data, missing_length_km, create_processor)
+
+    @staticmethod
+    def _assemble_nodes(topology_data, missing_length_km, create_processor):
+        """Build all DQC nodes and ports independently of the local gate model."""
         topo = topology_data[0]
         all_nodes = topo["nodes"]
 
@@ -474,7 +506,7 @@ class QPUNodeBuilder:
                 ch_dir = ch["direction"]
                 neighbor_ref = ch["neighbor"]["systemRef"]
                 neighbor_type = ch["neighbor"].get("type", "")
-                length = ch["length"]["value"] if "length" in ch else self.missing_length_km
+                length = ch["length"]["value"] if "length" in ch else missing_length_km
 
                 if ch_type == "classic_clk" and neighbor_type != "BSMNode":
                     if neighbor_ref not in classical_neighbors:
@@ -555,7 +587,7 @@ class QPUNodeBuilder:
             node_name = f"QPU_{idx}"
             node = Node(node_name, port_names=unique_ports)
 
-            qpu = self._create_qpu(f"{node_name}_proc", num_positions=len(qubits))
+            qpu = create_processor(f"{node_name}_proc", qpu_info[label])
             node.add_subcomponent(qpu, name="QPU")
             qpu_nodes.append(node)
 

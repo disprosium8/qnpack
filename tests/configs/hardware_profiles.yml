@@ -1,12 +1,46 @@
+# Synthetic local STAB construction fixture. No circuit or EPR workers.
 topology:
   file: topology/topology_v2.json
+
+sim:
+  formalism: STAB
+
+clock:
+  HZ: 1000000
+  max_ticks: -1
+
+switch:
+  port_insertion_loss: 0
+  mems_latency_ns: 0.01
+  internal_length_km: 0.01
+
+channel:
+  missing_length_km: 0.01
+  simulated_length_km: 0.01
+  q_lightspeed: 200000
+  c_lightspeed: 200000
+  photon_loss: 0
+  init_photon_loss: 0
+  fiber_depolar_rate: 0
+  time_independent: true
+
+bsm:
+  deterministic_bsm: false
+  detection_window: 500
+  system_delay: 0
+  coupling_efficiency: 1
+  detector_dead_time: 0
+  error_on_fail: false
 
 hardware:
   schema_version: 1
   default_profile: reference
   profiles:
     reference:
-      memory: {model: T1T2NoiseModel, T1: 600000000, T2: 60000000}
+      memory:
+        model: T1T2NoiseModel
+        T1: 600000000
+        T2: 60000000
       gates:
         noise_model: pauli_nonidentity_probability
         parallel: true
@@ -14,10 +48,19 @@ hardware:
         two_q_error: 0.0001
         reset_error: 0.0001
         measurement_error: 0.001
-      durations_ns: {init: 1000, single_qubit: 5000, cnot: 10700, measure: 5000}
-      emission: {fidelity: 0.99, collection_efficiency: 0.8}
+      durations_ns:
+        init: 1000
+        single_qubit: 5000
+        cnot: 10700
+        measure: 5000
+      emission:
+        fidelity: 0.99
+        collection_efficiency: 0.8
     fast:
-      memory: {model: T1T2NoiseModel, T1: 200000, T2: 150000}
+      memory:
+        model: T1T2NoiseModel
+        T1: 200000
+        T2: 150000
       gates:
         noise_model: pauli_nonidentity_probability
         parallel: true
@@ -25,7 +68,13 @@ hardware:
         two_q_error: 0.001
         reset_error: 0.001
         measurement_error: 0.01
-      durations_ns: {init: 500, single_qubit: 2500, cnot: 5350, measure: 2500}
-      emission: {fidelity: 0.95, collection_efficiency: 0.4}
+      durations_ns:
+        init: 500
+        single_qubit: 2500
+        cnot: 5350
+        measure: 2500
+      emission:
+        fidelity: 0.95
+        collection_efficiency: 0.4
   assignments:
     LBNL-B: fast
