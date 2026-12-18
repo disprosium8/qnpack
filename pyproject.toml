@@ -41,6 +41,9 @@ dependencies = [
     "openqasm3[parser]"
 ]
 
+[project.optional-dependencies]
+ft = ["stim==1.16.0", "pymatching==2.4.0"]
+
 [project.urls]
 Homepage = "https://github.com/quant-net/repeater-simulations"
 

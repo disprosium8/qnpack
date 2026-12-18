@@ -56,8 +56,14 @@ def make_processor(name: str, num_positions: int, profile: PhysicalProfile) -> Q
 
 def make_program(template: ProgramTemplate) -> QuantumProgram:
     """Emit one parallel batch in template order, leaving placement to dispatch."""
+    return _emit_program(template, physical=True)
+
+
+def _emit_program(template: ProgramTemplate, *, physical: bool) -> QuantumProgram:
     program = QuantumProgram(num_qubits=template.num_positions, parallel=True)
     for op in template.instructions:
+        # Zero-duration physical gates in a parallel NetSquid batch can lose
+        # measurements. The legacy untimed trial uses ideal instructions.
         program.apply(_INSTRUCTIONS[op.opcode], list(op.operands),
-                      output_key=op.output_key or "last")
+                      output_key=op.output_key or "last", physical=physical)
     return program

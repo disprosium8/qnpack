@@ -6,7 +6,8 @@ from dataclasses import replace
 import netsquid as ns
 import pytest
 
-from qnpack.ft.codes.surface_code.templates import initialize, measure_data
+from qnpack.ft.codes.surface_code import SurfaceCodeLayout
+from qnpack.ft.codes.surface_code.templates import initialize, measure_data, patch_round
 from qnpack.ft.execution import (
     Instruction, PositionBinding, ProgramRequest, ProgramTemplate, QpuExecutionService,
     QpuSpec, StateSessionSpec,
@@ -123,3 +124,33 @@ def test_cancel_active_batch_fences_pending_work(stab):
     with pytest.raises(CancelledError):
         init.result(timeout=0)
     assert closed.done() and closed.exception() is None
+
+
+def test_untimed_reference_guard():
+    zero = PhysicalProfile(dur_init_ns=0, dur_h_ns=0, dur_1q_ns=0, dur_cnot_ns=0, dur_meas_ns=0)
+    for invalid in (replace(zero, p_reset=.01), replace(zero, idle_padding=True),
+                    replace(zero, dur_h_ns=1), replace(zero, t1_ns=1000, t2_ns=900)):
+        with pytest.raises(ValueError, match="Untimed reference"):
+            QpuSpec(1, 17, invalid, untimed_reference=True)
+    with pytest.raises(ValueError, match="boolean"):
+        QpuSpec(1, 17, zero, untimed_reference=1)
+
+
+@pytest.mark.parametrize("untimed", [True, False])
+def test_noiseless_batch_retains_all_measurements(stab, untimed):
+    layout = SurfaceCodeLayout(3)
+    width = layout.total_qubits
+    profile = (PhysicalProfile(dur_init_ns=0, dur_h_ns=0, dur_1q_ns=0, dur_cnot_ns=0, dur_meas_ns=0)
+               if untimed else PhysicalProfile(p_2q=.01).without_noise())
+    qpu = QpuSpec(1, width, profile, untimed_reference=untimed)
+    spec = StateSessionSpec("run", "shot", (qpu,))
+    service = QpuExecutionService(NetSquidStabBackend(), spec,
+                                  is_live=lambda b: True, now_ns=ns.sim_time)
+    binding = tuple(PositionBinding(1, i, "patch", 1) for i in range(width))
+    for template in (initialize(width), patch_round(layout)):
+        job = service.submit(ProgramRequest("run", "op", template.template_id, 1, template, binding))
+        ns.sim_run()
+        result = job.result(timeout=0)
+    assert len(result.records) == 8
+    assert (ns.sim_time() == 0) is untimed
+    assert service.close().done()

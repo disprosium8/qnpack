@@ -16,6 +16,8 @@ class QpuSpec:
     profile: PhysicalProfile
     # None selects abstract local connectivity. Edges are ordered control/target.
     couplings: frozenset[tuple[int, int]] | None = None
+    # Only for the legacy noiseless corridor experiment.
+    untimed_reference: bool = False
 
     def __post_init__(self):
         if type(self.qpu_id) is not int or self.qpu_id <= 0:
@@ -24,6 +26,12 @@ class QpuSpec:
             raise ValueError("Expected positive processor capacity")
         if not isinstance(self.profile, PhysicalProfile):
             raise TypeError("Missing physical profile")
+        if type(self.untimed_reference) is not bool:
+            raise ValueError("Expected a boolean untimed_reference flag")
+        if self.untimed_reference and self.profile != PhysicalProfile(
+            dur_init_ns=0, dur_h_ns=0, dur_1q_ns=0, dur_cnot_ns=0, dur_meas_ns=0,
+        ):
+            raise ValueError("Untimed reference requires zero durations, no noise and no padding")
         if self.couplings is not None:
             if not isinstance(self.couplings, frozenset):
                 raise TypeError("Couplings must be a frozenset")

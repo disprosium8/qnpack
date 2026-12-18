@@ -5,7 +5,7 @@ from math import isclose
 
 import netsquid as ns
 
-from .native import make_processor, make_program
+from .native import _emit_program, make_processor
 from .program import OPCODES
 from .state import RawObservation, StateCapabilities, StateReceipt, StateRequest, StateSessionSpec
 
@@ -73,7 +73,7 @@ class _Session:
                     or (op.output_key is None) != (action.measurement_id is None)):
                 raise ValueError("Bound action differs from native template")
         mapping = [b.position for b in program.binding]
-        native = make_program(program.template)
+        native = _emit_program(program.template, physical=not qpu.untimed_reference)
         duration = processor.get_program_duration(native, qubit_mapping=mapping)
         if (request.actions[0].start_ns != ns.sim_time()
                 or not isclose(ns.sim_time() + duration, max(a.end_ns for a in request.actions),
